@@ -272,6 +272,33 @@ def test_a_bare_pm_install_on_a_nix_package_fetches_none_of_the_packages_tools(t
     assert fetched == default_packages(cli._lockfile().names())
 
 
+def test_pm_install_extra_on_a_nix_package_fetches_only_what_the_extra_names(tmp_path, monkeypatch,
+                                                                             isolated_python):
+    """`--extra` adds a package the user named. It does not fetch the tools the wrapper already
+    puts on PATH, and a Python extra that is not a package publishes nothing."""
+    import argparse
+    from pm import cli
+    from pm import install as install_mod
+
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    monkeypatch.setenv("PATH", os.environ["PATH"])
+    fetched: list[list[str]] = []
+    synced: list[list[str]] = []
+    monkeypatch.setattr(cli, "_install_names", lambda names, **kwargs: fetched.append(list(names)) or 0)
+    monkeypatch.setattr(install_mod, "sync_venv", lambda extras, **kwargs: synced.append(list(extras or [])))
+    monkeypatch.setattr(install_mod, "activate", lambda **kwargs: [])
+
+    assert cli.cmd_install(argparse.Namespace(names=[], extra=["otlp"])) == 0
+    assert fetched == []
+    assert synced == [["otlp"]]
+
+    fetched.clear()
+    synced.clear()
+    assert cli.cmd_install(argparse.Namespace(names=[], extra=["just"])) == 0
+    assert fetched == [["just"]]
+    assert synced == [["just"]]
+
+
 def test_pm_doctor_on_a_nix_package_counts_the_packages_tools_as_present(tmp_path, monkeypatch, isolated_python,
                                                                          capsys):
     import argparse
