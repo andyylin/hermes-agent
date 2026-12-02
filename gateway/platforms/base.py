@@ -1522,6 +1522,13 @@ class _ExtractedResponse:
     pre_extract: str
 
 
+@dataclass(frozen=True)
+class _InlineMediaDeliveryStep:
+    """One text segment and/or consecutive MEDIA attachments in document order."""
+    text: str
+    media_files: tuple[tuple[str, bool], ...]
+
+
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?gateway[.!?\s]*$", re.IGNORECASE),
     re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?hermes\s+gateway[.!?\s]*$", re.IGNORECASE),
@@ -3166,40 +3173,102 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return _blank_spans(content, spans)
 
     @staticmethod
+    def _strip_global_media_directives(content: str) -> str:
+        return content.replace("[[audio_as_voice]]", "").replace("[[as_document]]", "")
+
+    @staticmethod
+    def _ordered_media_tag_occurrences(content: str) -> list[tuple[tuple[int, int], Optional[str], bool]]:
+        """Every deliverable MEDIA tag in document order — ``(span, path, is_voice)``; ``path``
+        is ``None`` when deduped or dropped so the span still advances the split cursor."""
+        has_voice_tag = "[[audio_as_voice]]" in content
+        scan_content = _mask_media_scan_text(content)
+        seen_paths: set[str] = set()
+        occurrences: list[tuple[tuple[int, int], Optional[str], bool]] = []
+
+        def _record(span: tuple[int, int], path: str) -> None:
+            if "\x00" in path:
+                occurrences.append((span, None, False))
+                return
+            expanded = path if "\x00" in path else os.path.expanduser(path)
+            if expanded in seen_paths:
+                occurrences.append((span, None, False))
+                return
+            seen_paths.add(expanded)
+            is_voice = has_voice_tag and os.path.splitext(expanded)[1].lower() in _AUDIO_EXTS
+            occurrences.append((span, expanded, is_voice))
+
+        for match in MEDIA_TAG_CLEANUP_RE.finditer(scan_content):
+            path = _normalize_media_tag_path(match.group("path"))
+            if path:
+                _record(match.span(), path)
+        for match, safe_path, end in _extensionless_media_matches(scan_content):
+            _record((match.start(), end), safe_path)
+        occurrences.sort(key=lambda item: item[0][0])
+        return occurrences
+
+    @staticmethod
+    def _inline_media_delivery_required(content: str) -> bool:
+        """True when non-whitespace prose follows the first deliverable MEDIA tag."""
+        cleaned = BasePlatformAdapter._strip_global_media_directives(content)
+        spans = _deliverable_tag_spans(cleaned)
+        if not spans:
+            return False
+        first_end = spans[0][1]
+        tail = content[first_end:]
+        rel_spans = [(start - first_end, end - first_end) for start, end in spans if start >= first_end]
+        tail = BasePlatformAdapter._strip_global_media_directives(_delete_spans(tail, rel_spans))
+        return bool(tail.strip())
+
+    @staticmethod
+    def plan_inline_media_delivery(content: str) -> Optional[list[_InlineMediaDeliveryStep]]:
+        """Split a response into document-ordered text and MEDIA batches, or ``None`` when every
+        tag trails the prose (today's all-text-then-all-media layout)."""
+        if not BasePlatformAdapter._inline_media_delivery_required(content):
+            return None
+        occurrences = BasePlatformAdapter._ordered_media_tag_occurrences(content)
+        if not occurrences:
+            return None
+        steps: list[_InlineMediaDeliveryStep] = []
+        cursor = 0
+        pending_media: list[tuple[str, bool]] = []
+
+        def _flush_media() -> None:
+            nonlocal pending_media
+            if pending_media:
+                steps.append(_InlineMediaDeliveryStep("", tuple(pending_media)))
+                pending_media = []
+
+        for span, path, is_voice in occurrences:
+            text_part = BasePlatformAdapter._strip_global_media_directives(content[cursor:span[0]])
+            text_part = re.sub(r"\n{3,}", "\n\n", text_part).strip()
+            if text_part:
+                _flush_media()
+                steps.append(_InlineMediaDeliveryStep(text_part, ()))
+            if path is not None:
+                pending_media.append((path, is_voice))
+            cursor = span[1]
+        tail = BasePlatformAdapter._strip_global_media_directives(content[cursor:])
+        tail = re.sub(r"\n{3,}", "\n\n", tail).strip()
+        if tail:
+            _flush_media()
+            steps.append(_InlineMediaDeliveryStep(tail, ()))
+        _flush_media()
+        return steps or None
+
+    @staticmethod
     def extract_media(content: str) -> tuple[list[tuple[str, bool]], str]:
         """Extract ``MEDIA:<path>`` tags and strip ``[[audio_as_voice]]`` / ``[[as_document]]`` ->
         ``([(path, is_voice), ...], cleaned)``. Both directives are message-global;
         ``[[as_document]]`` (unmodified sendDocument for large images) is detected by dispatch sites
         on the ORIGINAL response and only stripped here."""
-        media = []
-        has_voice_tag = "[[audio_as_voice]]" in content
-        cleaned = content.replace("[[audio_as_voice]]", "").replace("[[as_document]]", "")
-        # Scan a masked copy so example/stored MEDIA paths (code, quotes, JSON values) are never
-        # delivered: code blocks / inline code / blockquotes hold prose examples (#35695), serialized
-        # JSON string values hold stored tool-result text (#34375); both maskers preserve offsets.
+        occurrences = BasePlatformAdapter._ordered_media_tag_occurrences(content)
+        media = [(path, is_voice) for _span, path, is_voice in occurrences if path is not None]
         scan_content = _mask_media_scan_text(content)
-        # Dedupe on the expanded path (first occurrence wins) so the same file referenced twice in one
-        # response — e.g. a MEDIA tag inline AND in a summary footer — is uploaded once, not twice (#29131).
-        seen_paths: set = set()
-        dropped_nul = False
-
-        def _add(path: str) -> None:
-            nonlocal dropped_nul
-            if "\x00" in path:
-                dropped_nul = True  # never delivered, but its tag still leaves the caption
-                return
-            # is_voice only for audio: a voice-flagged image would leave the photo batch.
-            if path not in seen_paths:
-                seen_paths.add(path)
-                media.append((path, has_voice_tag and os.path.splitext(path)[1].lower() in _AUDIO_EXTS))
-        for match in MEDIA_TAG_CLEANUP_RE.finditer(scan_content):
-            path = _normalize_media_tag_path(match.group("path"))
-            if path:  # never expanduser a NUL path: it raises, and _add must still see it to drop its tag
-                _add(path if "\x00" in path else os.path.expanduser(path))
-        for _, safe_path, _ in _extensionless_media_matches(scan_content):
-            _add(safe_path)
-        # Locate tag spans on a masked copy, delete them from the unmasked text (protected spans
-        # survive).
+        dropped_nul = any(
+            "\x00" in (_normalize_media_tag_path(match.group("path")) or "")
+            for match in MEDIA_TAG_CLEANUP_RE.finditer(scan_content)
+        )
+        cleaned = BasePlatformAdapter._strip_global_media_directives(content)
         if media or dropped_nul:
             spans = _deliverable_tag_spans(cleaned)
             if spans:
@@ -4316,6 +4385,55 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
+    async def _extract_inline_delivery_step(
+        self, step: _InlineMediaDeliveryStep, event: MessageEvent, session_key: str, *,
+        is_ephemeral_response: bool, force_document_attachments: bool, pre_extract: str,
+    ) -> _ExtractedResponse:
+        """Extract deliverables for one inline-MEDIA step (segment text without re-scanning MEDIA tags)."""
+        text_content = step.text
+        images: list = []
+        local_files: list = []
+        with self._media_delivery_scope(event.source):
+            if text_content:
+                images, text_content = self.extract_images(text_content)
+                text_content = _strip_media_directives(text_content).strip()
+                if not is_ephemeral_response:
+                    local_files, text_content = self.extract_local_files(text_content)
+                    local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
+            media_files = self.filter_media_delivery_paths(list(step.media_files), session_key=session_key)
+            from gateway.platforms.docker_media_paths import hand_back_unreadable_media
+            await hand_back_unreadable_media([path for path, _ in media_files] + local_files)
+        history = (await self._bounded_history_media_paths_for_session(session_key) if local_files else None)
+        if history:
+            suppressed = [path for path in local_files if path in history]
+            if suppressed:
+                logger.info("[%s] Suppressing %d bare local file path(s) already delivered in "
+                            "this session: %s", self.name, len(suppressed), suppressed)
+                local_files = [path for path in local_files if path not in history]
+        return _ExtractedResponse(
+            text_content=text_content, images=images, media_files=media_files,
+            local_files=local_files, force_document_attachments=force_document_attachments,
+            pre_extract=pre_extract)
+
+    async def _deliver_inline_media_response(
+        self, response: str, event: MessageEvent, session_key: str, *, is_ephemeral_response: bool,
+        ephemeral_ttl: int, metadata: dict[str, Any], tts_caption_delivered: bool,
+        record_delivery: Callable, steps: list[_InlineMediaDeliveryStep],
+    ) -> None:
+        """Deliver a lesson-style reply: text and MEDIA attachments interleaved in document order."""
+        force_document = "[[as_document]]" in response
+        for step in steps:
+            extracted = await self._extract_inline_delivery_step(
+                step, event, session_key, is_ephemeral_response=is_ephemeral_response,
+                force_document_attachments=force_document, pre_extract=response)
+            if extracted.text_content and not tts_caption_delivered:
+                await self._send_final_text(
+                    event, session_key, extracted.text_content, metadata,
+                    is_ephemeral_response, ephemeral_ttl, record_delivery)
+            if extracted.images or extracted.media_files or extracted.local_files:
+                await self._deliver_attachments(
+                    event, extracted, metadata, anything_sent=True, record_delivery=record_delivery)
+
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:
         """Run the turn's post-delivery slot; ``generation`` is read as its handler returns (#100061)."""
         await run_post_delivery_callback(self.pop_post_delivery_callback(
@@ -4417,14 +4535,22 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if text_content or extracted.images or extracted.media_files or extracted.local_files \
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered:
-                    await self._send_final_text(
-                        event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
-                await self._deliver_attachments(
-                    event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered,
-                    record_delivery=_record_delivery)
+                inline_steps = self.plan_inline_media_delivery(response)
+                if inline_steps is not None:
+                    await self._deliver_inline_media_response(
+                        response, event, session_key, is_ephemeral_response=is_ephemeral_response,
+                        ephemeral_ttl=_ephemeral_ttl, metadata=_final_thread_metadata,
+                        tts_caption_delivered=_tts_caption_delivered, record_delivery=_record_delivery,
+                        steps=inline_steps)
+                else:
+                    if text_content and not _tts_caption_delivered:
+                        await self._send_final_text(
+                            event, session_key, text_content, _final_thread_metadata,
+                            is_ephemeral_response, _ephemeral_ttl, _record_delivery)
+                    await self._deliver_attachments(
+                        event, extracted, _final_thread_metadata,
+                        anything_sent=delivery_attempted or _tts_caption_delivered,
+                        record_delivery=_record_delivery)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
             # Clean up the per-turn streaming-TTS flag.
