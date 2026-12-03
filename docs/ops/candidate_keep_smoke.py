@@ -19,7 +19,7 @@ from cron.session_delivery import deliver_cron_output_to_session
 from plugins.platforms.email.adapter import _render_email_bodies
 from plugins.platforms.line.adapter import LineAdapter
 from plugins.platforms.mattermost.token_scope import profile_owns_mattermost_token
-from tools.send_message_tool import _filter_standalone_kwargs
+from gateway.outbound.send import _filter_standalone_kwargs
 from tools.skill_manager_tool import _validate_frontmatter
 
 

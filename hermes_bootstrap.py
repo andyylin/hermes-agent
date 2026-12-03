@@ -598,9 +598,10 @@ def _relaunch_onto_managed_python(project_root: Path) -> None:
         getattr(_main_spec, "name", None),
     )
     if os.name == "nt":
-        import subprocess
+        # Not a bare subprocess.call: the child must keep the launcher's job (see helper).
+        from hermes_cli.update_lock import call_relaunched
 
-        raise RelaunchExit(subprocess.call(command))
+        raise RelaunchExit(call_relaunched(command))
     os.execv(str(launch_python), command)
 
 

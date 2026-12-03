@@ -94,8 +94,8 @@ def _kill_pid(pid: int) -> None:
 
 
 def _clear_stdio_ledger() -> None:
-    from tools.mcp_tool import _lock
-    from tools.mcp_tool_lifecycle import (
+    from tools.mcp.client import _lock
+    from tools.mcp.lifecycle import (
         _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes,
     )
     with _lock:
@@ -107,8 +107,8 @@ def _clear_stdio_ledger() -> None:
 
 
 def _register(pid: int, name: str, pgid: int) -> None:
-    from tools.mcp_tool import _lock
-    from tools.mcp_tool_lifecycle import _leader_start_time, _stdio_pgids, _stdio_pids, _stdio_starttimes
+    from tools.mcp.client import _lock
+    from tools.mcp.lifecycle import _leader_start_time, _stdio_pgids, _stdio_pids, _stdio_starttimes
     start = _leader_start_time(pid)
     with _lock:
         _stdio_pids[pid] = name
@@ -366,9 +366,9 @@ def test_shared_group_after_exec_kills_the_tree_not_us(tmp_path, clean_ledger):
 def test_shutdown_mcp_servers_reaps_groups_before_returning(tmp_path, clean_ledger, monkeypatch):
     """The public shutdown path reaps every registered stdio group inside one grace."""
     pytest.importorskip("psutil")
-    import tools.mcp_tool as mcp_mod
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
-    from tools.mcp_tool_loop import _ensure_mcp_loop, _stop_mcp_loop
+    import tools.mcp.client as mcp_mod
+    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.loop import _ensure_mcp_loop, _stop_mcp_loop
 
     monkeypatch.setattr(
         "tools.mcp_tool_stdio_shutdown.stdio_shutdown_grace_seconds", lambda: 0.4)

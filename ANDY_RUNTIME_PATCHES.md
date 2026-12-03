@@ -9,35 +9,37 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `a428f5344f777ccafe389c79d5b09384abef1437`
-(`v0.23.5`). The annotated tag object is
-`bdd68e2233fe0c62552221558be6aab7b72f1e71`. Exact-SHA CI and review
+Frozen upstream cutoff: `a6d60eda2aa6d0bf59189a79647ca8e35600a141`
+(`v0.23.6`). The annotated tag object is
+`da946250c0b2007b2a0b04efe51815849fa63ed3`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
-`bac2f6a799b772ba124fcdb9c97695f6c7835911`. The merge commit is
-`598f798f3829d52fc90496cac1aad6ebdf9b0faa`. The
-previous cutoff was `8fc0374447313e276f6b9a2764bfc750190c966a`
-(`v0.23.4`, annotated tag `3ac54e1012be1784e00a0f23bdfdce46b769675d`).
-Scored against `v0.23.5` on 2026-11-28. The merge conflicted only in
-12 `.github/workflows/*.yml` files, where upstream changed Blacksmith
-runner labels on lines the fork guards with
-`github.repository_owner == 'NousResearch'`. Each was resolved by
-keeping the fork guard around upstream's new label. Apart from those
-runner labels, the fork overlay diff against the tag (146 files) is
-line-for-line the same as it was against `v0.23.4`, so every KEEP item
-below carries over unchanged. `v0.23.5` adds no `_config_version`
-migration and changes no upstream dependency input (`pyproject.toml`,
-`uv.lock`, `pm/lock.json`, `setup.py`, every `package.json` and lockfile
-are unchanged between the two tags). `pyproject.toml` / `uv.lock` change
-only for the fork's declared version `0.23.5`, so push-to-deploy returns
-`needs_manual` (exceptional lane, staged shared-gateway cutover).
+`3e244ff9389ecfc6f120a74775051e170123e3bb`, preceded by one `-s ours`
+merge of `v0.23.5` (`a428f5344f7`) so the merge base is `v0.23.5` and not the
+older `v0.23.4` base that the squash-merged #76 left behind (without it every
+file both tags touched conflicted, 190+ files). The previous cutoff was
+`a428f5344f777ccafe389c79d5b09384abef1437` (`v0.23.5`).
+Scored against `v0.23.6` on 2026-12-03. 20 files conflicted; the resolutions
+are in the scorecard below. `v0.23.6` moves `_config_version` from 54 to 56
+(`_migrate_to_55` records core-era use of the Labs platforms DingTalk, WeCom
+and WeCom callback, which Joi does not run; `_migrate_to_56` moves a MoA Codex
+advisor off the retired `gpt-5.5`). `pyproject.toml`, `uv.lock` and
+`pm/lock.json` change with the tag, so push-to-deploy returns `needs_manual`
+(exceptional lane, staged shared-gateway cutover). The fork's declared version
+is `0.23.6`.
 
-KEEP scorecard for this merge:
+Upstream moved some files this merge touches: `tools/process_registry.py` is now
+a generated shim over `terminal_backends/process_registry.py` (the
+`watcher_chat_type` field of KEEP 7 is carried there), and the Bot Desktop
+launcher lives in `bots/desktop/launcher.sh` (the `pick_xvnc` Xtigervnc
+selection is carried there and in the leftover `tools/bot_desktop/launcher.sh`).
+
+KEEP scorecard for this merge (v0.23.6 resolutions):
 
 1. LINE group collection — merged cleanly (allow, read-only archive, archive-and-dispatch, prefix-required).
 2. Email notifications — conflict-resolved preserving KEEP. Multi-attachment sends still pass `metadata=` for subject and RFC threading. Cron standalone delivery still forwards `email_subject_template` / `email_thread_key`. Upstream `hash_for_log` on the log line is kept.
 3. Cron delivery integrity — conflict-resolved preserving KEEP. In-flight standalone timeouts still set `standalone_in_flight` and are not queued for a second send. Session delivery and local-UI skips stay. Upstream room delivery and per-file media routing stay.
-4. Bitwarden plaintext-cache purge — conflict-resolved preserving KEEP. `_purge_plaintext_disk_cache` still runs before validation, read, and fetch. The 429 retry and `key_prefix` / `strip_prefix` cache key stay. Upstream UUID / `server_url` validation and the `--` argv terminator coexist with those.
+4. Bitwarden plaintext-cache purge — conflict-resolved preserving KEEP. `_purge_plaintext_disk_cache` still runs before validation, read, and fetch. The 429 retry and `key_prefix` / `strip_prefix` cache key stay. Upstream UUID / `server_url` validation and the `--` argv terminator coexist with those. v0.23.6 ships its own 429 retry and stale-cache fallback (`_fetch_with_rate_limit_retry`, 2 retries, honouring the "Try again in Ns" hint, plus status-field classification); that now replaces the fork retry loop (3 retries, jitter), so the 429 retry is UPSTREAM-NOW. The fork keeps `DEFAULT_BWS_CACHE_TTL_SECONDS` (600), `log_bws_calls`, `key_prefix` / `strip_prefix`, the purge, and the stale fallback helper. The fork 429 tests were re-pointed at the upstream retry count.
 5. Memory Tree manual retrieval — merged cleanly. Core overlay files stay out of this tree; the user plugin remains the install path.
 6. House runtime pin/refresh scripts — merged cleanly. `scripts/maintenance/refresh_andy_runtime.sh` and `pin-shared-hermes-runtime.sh` are unchanged by this resolution. Do not run the refresh script for this merge; it rebases onto floating upstream `main`.
 7. Mattermost `delete_message` and CRT media — conflict-resolved preserving KEEP. `delete_message` stays. Batch image fallback still sends the chunk with `reply_to`. `is_bot` still includes `from_bot` and configured bot users. Gateway batch images still take `reply_to`.
