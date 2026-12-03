@@ -137,7 +137,7 @@ def _leader_alive(pid: int) -> bool:
 def _group_still_running(posix: bool, pgid: Optional[int], my_pgid: Optional[int]) -> bool:
     if not posix:
         return False
-    from tools.mcp_tool_lifecycle import _group_alive
+    from tools.mcp.lifecycle import _group_alive
     return _group_alive(pgid, my_pgid)
 
 
@@ -179,7 +179,7 @@ def _signal_pid_list(pids, sig: int) -> None:
 def _signal_members(pids, pgids, starts, sig: int, *, posix: bool, my_pgid: Optional[int]) -> None:
     """SIGTERM/SIGKILL every taken group. POSIX uses the spawn-time pgroup; other platforms per-pid."""
     if posix:
-        from tools.mcp_tool_lifecycle import _signal_mcp_process
+        from tools.mcp.lifecycle import _signal_mcp_process
         for pid, owner in pids.items():
             _signal_mcp_process(pid, sig, owner, pgids.get(pid), my_pgid, starts.get(pid))
         return
@@ -189,7 +189,7 @@ def _signal_members(pids, pgids, starts, sig: int, *, posix: bool, my_pgid: Opti
         except (ProcessLookupError, PermissionError, OSError):
             pass
     if os.name == "nt":
-        from tools.mcp_tool_lifecycle import _kill_windows_process_tree
+        from tools.mcp.lifecycle import _kill_windows_process_tree
         for pid in pids:
             _kill_windows_process_tree(pid, sig)
 
@@ -215,8 +215,8 @@ def _wait_until_quiet(grace: float, still_busy) -> None:
 
 def _restore_survivors(survivors) -> None:
     """Put leaders that ignored even SIGKILL back on the orphan ledger and leave them supervised."""
-    from tools.mcp_tool_common import _core
-    from tools.mcp_tool_lifecycle import (
+    from tools.mcp.common import _core
+    from tools.mcp.lifecycle import (
         _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes,
     )
     with _core._lock:
@@ -232,7 +232,7 @@ def _restore_survivors(survivors) -> None:
 def _release_dead_groups(released) -> None:
     if not released:
         return
-    from tools.mcp_tool_common import _core
+    from tools.mcp.common import _core
     _core._update_death_supervisor("unregister", released)
 
 
@@ -301,7 +301,7 @@ def reap_stdio_servers(
     Empty ledger returns immediately — callers must not pay the grace when there
     is nothing to kill. All taken groups are signalled together, then one wait.
     """
-    from tools.mcp_tool_lifecycle import _take_reapable_pids
+    from tools.mcp.lifecycle import _take_reapable_pids
     if grace is None:
         grace = stdio_shutdown_grace_seconds()
     else:

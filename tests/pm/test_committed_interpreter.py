@@ -39,7 +39,9 @@ def _write_generation(root: Path, *, major: int, minor: int) -> Path:
     return generation
 
 
-def test_activate_dependencies_refuses_a_foreign_abi(tmp_path, monkeypatch):
+def test_activate_dependencies_keeps_own_packages_for_a_foreign_abi(tmp_path, monkeypatch):
+    """v0.23.6 skips a generation built for another Python (this test process is a venv interpreter, which
+    carries its own packages) instead of raising; the launcher's re-exec still targets the generation."""
     from hermes_cli import _launchers
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -50,8 +52,7 @@ def test_activate_dependencies_refuses_a_foreign_abi(tmp_path, monkeypatch):
     store_python = venv_python(generation)
     monkeypatch.setattr(_launchers, "resolve_store_python", lambda _root: store_python)
 
-    with pytest.raises(CommittedInterpreterMismatch, match="requires Python"):
-        activate_dependencies(repo)
+    activate_dependencies(repo)
 
     assert committed_launch_python(repo) == store_python
 

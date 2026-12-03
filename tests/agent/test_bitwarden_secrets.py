@@ -425,8 +425,8 @@ def test_429_falls_back_to_encrypted_cache(monkeypatch, tmp_path):
         encrypted_cache_max_stale_seconds=604800, home_path=home,
     )
     assert second == {"K1": "cached"}
-    # One live fetch, then initial 429 plus three rate-limit retries before cache fallback.
-    assert calls["n"] == 5
+    # One live fetch, then initial 429 plus two rate-limit retries before cache fallback.
+    assert calls["n"] == 4
     assert len(warnings) == 1
     assert "stale ENCRYPTED disk cache" in warnings[0]
 
@@ -457,7 +457,7 @@ def test_429_recovers_on_retry(monkeypatch, tmp_path):
     assert secrets == {"K1": "live"}
     assert warnings == []
     assert calls["n"] == 2
-    assert sleeps and sum(sleeps) <= bw._BWS_RETRY_SLEEP_CAP_SECONDS + 0.01
+    assert sleeps == [1.5]  # the server hint (1s) plus the half-second margin
 
 
 def test_429_without_cache_raises_clearly(monkeypatch, tmp_path):
@@ -527,7 +527,7 @@ def test_bws_rate_limit_retries_stay_within_sleep_cap(monkeypatch, tmp_path):
             access_token="0.t", project_id=PROJECT_ID, binary=fake_binary,
             use_cache=False, home_path=home,
         )
-    assert sum(sleeps) <= bw._BWS_RETRY_SLEEP_CAP_SECONDS + 0.01
+    assert sum(sleeps) <= bw._BWS_RETRY_MAX_DELAY * bw._BWS_RATE_LIMIT_RETRIES + 0.01
 
 
 def test_classify_bws_429_as_rate_limited():
@@ -769,6 +769,86 @@ def test_sync_dry_run_shows_the_filter(monkeypatch, tmp_path, capsys):
     assert "ALICE_MATRIX_" not in captured.out
     assert "v-telegram" not in captured.out
     assert "v-katie-" not in captured.out
+
+
+
+
+# The retry hint sits past the 200-char excerpt kept in the exception message.
+_429_STDERR = ('Error:\n   0: Received error message from server: [429 Too Many Requests] '
+               '{"object":"error","message":"Slow down! Too many requests.", "pad":"' + "x" * 150
+               + '", "detail":"Try again in 3s."}')
+_AUTH_REJECT = '[400 Bad Request] {"error":"invalid_client"}'
+
+
+@pytest.mark.parametrize(("stderr", "bws_calls", "served_stale"), [
+    # Rate limit: bounded retries honouring the server hint, then the stale cache.
+    (_429_STDERR, 3, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable]", 1, True),
+    ("Error:\n   0: Received error message from server: [502 Bad Gateway]", 1, True),
+    # An auth reject in the same dump as a transient marker fails closed.
+    (f"Error:\n   0: request timed out\n   1: {_AUTH_REJECT}", 1, False),
+    # ...also when the reject sits past the 200-char excerpt kept in the message.
+    (f"Error:\n   0: error sending request: connection {'[ctx] ' * 40}\n   1: {_AUTH_REJECT}", 1, False),
+    # A correlation id that happens to contain "401"/"403" is not an auth status.
+    (_429_STDERR.replace('"pad"', '"traceId":"7c401e2a-0403-4b1f-9e40-5d6f7a8b9c01", "pad"'), 3, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable] "
+     "request-id 1f2e3d4c-5b6a-4401-8f9e-0a1b2c3d4e5f", 1, True),
+    # Only the status field classifies: numbers and phrases in ids, URLs or the body do not.
+    (_429_STDERR.replace('"pad"', '"request-id":"abc-401-def", "pad"'), 3, True),
+    (_429_STDERR.replace('"pad"', '"message2":"too many requests for this access token", "pad"'), 3, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable] request-id abc.403.def", 1, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable] GET https://h/api/401/x", 1, True),
+    ("Error:\n   0: [4290] unrelated widget output", 1, False),
+    # ...while a bracketed auth status anywhere in the chain still fails closed.
+    ("Error:\n   0: request timed out\n   1: [401 Unauthorized]", 1, False),
+], ids=["429", "503", "502", "timeout+auth", "auth-past-excerpt", "429-uuid", "503-uuid",
+        "429-dashed-id", "429-body-access-token", "503-dotted-id", "503-url-path", "not-a-status",
+        "timeout+401"])
+def test_transient_bws_failures_serve_stale_cache_auth_rejects_never_do(
+        monkeypatch, tmp_path, stderr, bws_calls, served_stale):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    fake_binary = tmp_path / "bws"
+    fake_binary.write_text("", encoding="utf-8")
+    _seed_stale_disk_cache(home, secrets={"K1": "v-old"}, age_seconds=3600)
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: calls.append(a) or mock.Mock(
+        returncode=1, stdout="", stderr=stderr))
+    sleeps = []
+    monkeypatch.setattr(bw.time, "sleep", sleeps.append)
+
+    def fetch():
+        return bw.fetch_bitwarden_secrets(access_token="0.t", project_id=PROJECT_ID,
+                                          binary=fake_binary, cache_ttl_seconds=300, home_path=home)
+
+    if served_stale:
+        secrets, warnings = fetch()
+        assert secrets == {"K1": "v-old"}
+        assert "stale disk cache" in warnings[0]
+    else:
+        with pytest.raises(RuntimeError, match="bws exited 1"):
+            fetch()
+    assert len(calls) == bws_calls
+    assert sleeps == [3.5] * (bws_calls - 1)
+
+
+def test_rate_limited_fetch_recovers_on_retry_through_the_source(monkeypatch, tmp_path):
+    """BitwardenSource.fetch (the startup entry point) still applies secrets when the
+    first `bws secret list` of a multi-profile boot burst is answered with a 429."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("BWS_ACCESS_TOKEN", "0.t")
+    monkeypatch.setattr(bw, "find_bws", lambda install_if_missing=True: tmp_path / "bws")
+    answers = iter([mock.Mock(returncode=1, stdout="", stderr=_429_STDERR),
+                    mock.Mock(returncode=0, stdout=_fake_bws_payload([{"key": "K1", "value": "v1"}]),
+                              stderr="")])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: next(answers))
+    monkeypatch.setattr(bw.time, "sleep", lambda s: None)
+
+    result = bw.BitwardenSource().fetch({"project_id": PROJECT_ID, "cache_ttl_seconds": 0}, home)
+
+    assert result.error is None
+    assert result.secrets == {"K1": "v1"}
 
 
 

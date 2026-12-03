@@ -56,7 +56,7 @@ def source_child_env() -> dict[str, str]:
     ONLY the per-fetch view under multiplex, so no sibling profile's secrets leak."""
     source_env = get_source_environment()
     if source_env is os.environ:
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
 
         return build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     return dict(source_env)
@@ -64,8 +64,7 @@ def source_child_env() -> dict[str, str]:
 
 class ErrorKind(str, Enum):
     """Failure taxonomy for :class:`FetchResult.error`; lets the orchestrator apply
-    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT/RATE_LIMITED,
-    never AUTH_FAILED)."""
+    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT/RATE_LIMITED, never AUTH_FAILED)."""
 
     NOT_CONFIGURED = "not_configured"    # enabled but missing token/project/map
     BINARY_MISSING = "binary_missing"    # helper CLI not found / not installed
@@ -73,9 +72,9 @@ class ErrorKind(str, Enum):
     AUTH_EXPIRED = "auth_expired"        # credentials were valid, aren't now
     REF_INVALID = "ref_invalid"          # a secret reference failed validation
     NETWORK = "network"                  # transport-level failure
-    RATE_LIMITED = "rate_limited"        # upstream throttling (e.g. HTTP 429)
     EMPTY_VALUE = "empty_value"          # backend returned nothing for a ref
     TIMEOUT = "timeout"                  # fetch exceeded its wall-clock budget
+    RATE_LIMITED = "rate_limited"        # server throttled the request (429)
     INTERNAL = "internal"                # anything else (bug, unexpected shape)
 
 
@@ -131,8 +130,8 @@ _GENERIC_REMEDIATION = {
     ErrorKind.AUTH_FAILED: "Credentials rejected — run `hermes secrets {name} setup` to re-authenticate.",
     ErrorKind.AUTH_EXPIRED: "Credentials expired — run `hermes secrets {name} setup` to re-authenticate.",
     ErrorKind.NETWORK: "Network problem reaching the secrets backend — check connectivity and retry.",
-    ErrorKind.RATE_LIMITED: "Secrets backend rate-limited this process — retry shortly or raise cache_ttl_seconds.",
     ErrorKind.TIMEOUT: "Backend was slow — raise secrets.{name}.timeout_seconds if this recurs.",
+    ErrorKind.RATE_LIMITED: "Backend rate-limited the fetch — stagger restarts of profiles sharing one account.",
 }
 
 
@@ -206,7 +205,7 @@ class SecretSource(ABC):
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# Deliberately NOT tools.ansi_strip.strip_ansi: the optional terminator here
+# Deliberately NOT utils.text.strip_ansi: the optional terminator here
 # also strips *unterminated* OSC sequences (a CLI killed mid-write), which
 # strip_ansi leaves untouched.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
