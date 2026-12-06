@@ -184,6 +184,22 @@ class TestNewSkillNotExclusion:
         assert budget_err is not None
         assert "system-prompt budget" in budget_err
 
+    def test_not_exclusion_and_budget_follow_index_desc_limit(self, tmp_path, monkeypatch):
+        """Widening skills.index_desc_limit widens both the Not index window and create budget."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text("skills:\n  index_desc_limit: 160\n", encoding="utf-8")
+
+        within_widened = ("x" * 70) + " Not for live trading."
+        assert _validate_frontmatter(_skill_md(within_widened), new_skill=True) is None
+
+        missing_not = "Use when pulling index weights, options chains or risk factors from market API."
+        missing_err = _validate_frontmatter(_skill_md(missing_not), new_skill=True)
+        assert missing_err is not None and "160-character index window" in missing_err
+
+        over_widened = "Not for live trading. " + ("z" * 160)
+        budget_err = _validate_frontmatter(_skill_md(over_widened), new_skill=True)
+        assert budget_err is not None and "160-char system-prompt budget" in budget_err
+
 
 # ---------------------------------------------------------------------------
 # _validate_file_path — path traversal prevention
@@ -1615,7 +1631,7 @@ def test_index_desc_limit_sets_the_skill_manage_description_budget(tmp_path, mon
     model reads states the same budget; the default keeps 60 and the static schema bytes."""
     from tools.schemas import get_tool_definitions
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    desc = "Use when pulling index weights, options chains or risk factors from the shared market data API."
+    desc = "Use when pulling index weights or options chains from market API. Not for live trading."
     content = f"---\nname: market-data\ndescription: {desc}\n---\n\nBody.\n"
 
     def schema_desc():

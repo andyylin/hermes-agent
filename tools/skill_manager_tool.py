@@ -165,20 +165,21 @@ def _validate_frontmatter(content: str, *, new_skill: bool = False) -> Optional[
     desc = str(parsed["description"])
     if len(desc) > MAX_DESCRIPTION_LENGTH:
         return f"Description exceeds {MAX_DESCRIPTION_LENGTH} characters."
-    index_window = desc.strip().strip("'\"")[:SKILL_PROMPT_DESC_LIMIT]
-    if new_skill and not re.search(r"\bnot\b", index_window, re.IGNORECASE):
-        return (
-            f"Description must include a Not exclusion inside the "
-            f"{SKILL_PROMPT_DESC_LIMIT}-character index window. "
-            "When to Use does not stop a false load.")
-    # The index truncates past this budget. A Not past the cut never reaches the model.
-    if new_skill and len(desc.strip().strip("'\"")) > SKILL_PROMPT_DESC_LIMIT:
-        return (
-            f"Description is {len(desc.strip())} chars — new skills must fit the "
-            f"{SKILL_PROMPT_DESC_LIMIT}-char system-prompt budget (one sentence, trigger first, "
-            f"ends with a period). The skill index truncates longer descriptions to "
-            f"{SKILL_PROMPT_DESC_LIMIT - 3} chars + '...', destroying the routing signal. "
-            f"Move detail into the skill body.")
+    if new_skill:
+        limit = get_skill_desc_limit()
+        normalized_desc = desc.strip().strip("'\"")
+        if not re.search(r"\bnot\b", normalized_desc[:limit], re.IGNORECASE):
+            return (
+                f"Description must include a Not exclusion inside the "
+                f"{limit}-character index window. "
+                "When to Use does not stop a false load.")
+        if len(normalized_desc) > limit:
+            return (
+                f"Description is {len(normalized_desc)} chars — new skills must fit the "
+                f"{limit}-char system-prompt budget (one sentence, trigger first, "
+                f"ends with a period). The skill index truncates longer descriptions to "
+                f"{limit - 3} chars + '...', destroying the routing signal. "
+                f"Move detail into the skill body.")
     if not content[end_match.end() + 3:].strip():
         return "SKILL.md must have content after the frontmatter (instructions, procedures, etc.)."
     return None
