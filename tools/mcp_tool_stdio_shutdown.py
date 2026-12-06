@@ -15,6 +15,8 @@ import signal
 import time
 from typing import Optional
 
+from hermes_cli.process_identity import release_process_groups
+
 logger = logging.getLogger("tools.mcp_tool")
 
 DEFAULT_STDIO_SHUTDOWN_GRACE_S = 4.0
@@ -232,8 +234,7 @@ def _restore_survivors(survivors) -> None:
 def _release_dead_groups(released) -> None:
     if not released:
         return
-    from tools.mcp.common import _core
-    _core._update_death_supervisor("unregister", released)
+    release_process_groups(released)
 
 
 def escalate_taken_groups(pids, pgids, starts, *, grace: float, posix: Optional[bool] = None) -> None:
