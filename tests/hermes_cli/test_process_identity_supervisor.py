@@ -701,7 +701,7 @@ def test_a_server_that_exited_is_released_on_teardown():
 
 @pytest.mark.live_system_guard_bypass
 @pytest.mark.skipif(not mcp_tool._MCP_AVAILABLE, reason="MCP SDK not installed")
-def test_a_server_that_survived_teardown_stays_registered():
+def test_a_server_that_survived_teardown_stays_registered(monkeypatch):
     # The case the supervisor exists for: teardown did not manage to kill it.
     # Releasing it here would hand the orphan back to nobody.
     monkeypatch.setattr(

@@ -7,15 +7,18 @@ that shape of tree and assert the reap finishes inside the grace plus margin.
 
 from __future__ import annotations
 
+import ast
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
+import tools.mcp.client as mcp_client
 from tests.waiting import wait_until
 
 _IGNORING_TREE = """\
@@ -419,3 +422,35 @@ def test_shutdown_mcp_servers_reaps_groups_before_returning(tmp_path, clean_ledg
         with mcp_mod._lock:
             mcp_mod._servers.clear()
         _stop_mcp_loop()
+
+
+def _missing_mcp_core_proxy_attrs(paths: list[Path], root: Path) -> list[str]:
+    """Find ``_core.<attr>`` lookups that do not resolve on ``tools.mcp.client``."""
+    lazy_exports = getattr(mcp_client, "_MCP_SDK_LAZY_SYMBOLS", frozenset())
+    missing = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id == "_core"
+                    and node.attr not in lazy_exports
+                    and not hasattr(mcp_client, node.attr)):
+                missing.append(f"{path.relative_to(root)}:{node.lineno} _core.{node.attr}")
+    return missing
+
+
+def test_mcp_core_proxy_attributes_resolve_on_client():
+    """Every ``_core.<attr>`` lookup must exist on ``tools.mcp.client`` (or its lazy exports).
+
+    ``tools.mcp.common._core`` resolves attributes via ``__getattr__``, so an
+    upstream rename (such as ``_update_death_supervisor`` ->
+    ``hermes_cli.process_identity.release_process_groups``) hides until runtime.
+    """
+    root = Path(__file__).resolve().parents[2]
+    paths = sorted(list((root / "tools").glob("mcp*.py")) + list((root / "tools" / "mcp").glob("*.py")))
+    missing = _missing_mcp_core_proxy_attrs(paths, root)
+    assert not missing, (
+        "Stale _core.<attr> reference(s) missing from tools.mcp.client "
+        "(update to the renamed symbol in tools.mcp.* or hermes_cli.process_identity):\n"
+        + "\n".join(missing)
+    )
