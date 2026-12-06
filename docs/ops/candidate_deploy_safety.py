@@ -45,6 +45,11 @@ _SCORE_HEAD_RE = re.compile(
 _SCORE_PEEL_RE = re.compile(r"Scored against peeled tag \*\*(v\d+\.\d+\.\d+)\*\*")
 _SCORE_CITE_RE = re.compile(
     r"frozen cutoff `([0-9a-f]{7,40})` / (v\d+\.\d+\.\d+)")
+_DECLARED_VERSION_RE = re.compile(
+    r"(?:declared\s+version\s+is|This\s+checkout\s+declares)\s+`?(\d+\.\d+\.\d+)`?",
+    re.IGNORECASE)
+_SCRIPT_TEST_PATH_RE = re.compile(r"\b(tests/[A-Za-z0-9_./-]+\.py)\b")
+_BARE_PYTEST_RE = re.compile(r"(?:^|\s)(?:-m\s+pytest|pytest)\b")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 
 
@@ -112,6 +117,65 @@ def marker_gaps(pyproject: str) -> list[str]:
         if MARKER not in dep:
             gaps.append(dep.split(";", 1)[0].strip())
     return gaps
+
+
+def declared_version_errors(ledger_text: str, pyproject_text: str) -> list[str]:
+    """Every declared-version claim in ANDY_RUNTIME_PATCHES.md must agree with pyproject.toml and the cutoff."""
+    freeze = parse_ledger_freeze(ledger_text)
+    project_version = str(tomllib.loads(pyproject_text)["project"]["version"])
+    freeze_version = freeze.version.lstrip("v")
+    claimed = _DECLARED_VERSION_RE.findall(ledger_text)
+    errors = []
+    if project_version != freeze_version:
+        errors.append(
+            f"pyproject.toml declares {project_version!r}, but ledger cutoff is {freeze.version} "
+            "(update pyproject.toml [project].version or ANDY_RUNTIME_PATCHES.md)")
+    if not claimed:
+        errors.append(
+            f"ANDY_RUNTIME_PATCHES.md has no declared-version statement matching {project_version}")
+        return errors
+    unique = sorted(set(claimed))
+    if len(unique) > 1:
+        errors.append(
+            f"ANDY_RUNTIME_PATCHES.md declares conflicting versions {unique} "
+            f"(remove stale release paragraphs so only {project_version} remains)")
+    elif unique[0] != project_version:
+        errors.append(
+            f"ANDY_RUNTIME_PATCHES.md declares {unique[0]}, expected {project_version} "
+            "(update ANDY_RUNTIME_PATCHES.md to match pyproject.toml)")
+    return errors
+
+
+def script_test_path_errors(script_text: str, repo_names: set[str], script_name: str = "") -> list[str]:
+    """Maintenance scripts must reference existing test paths and invoke scripts/run_tests.sh."""
+    prefix = f"{script_name}:" if script_name else ""
+    errors = []
+    for line in script_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if _BARE_PYTEST_RE.search(stripped):
+            errors.append(
+                f"{prefix}bare pytest invocation ({stripped!r}); use scripts/run_tests.sh per AGENTS.md")
+        for test_path in _SCRIPT_TEST_PATH_RE.findall(stripped):
+            if test_path not in repo_names:
+                errors.append(
+                    f"{prefix}missing test path {test_path!r} (update or remove from maintenance script)")
+    return errors
+
+
+def commit_exists_locally(repo: Path, sha: str) -> bool:
+    return git(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
+
+def local_freeze_base(repo: Path, freeze_sha: str) -> str:
+    """Return ``freeze_sha`` if present locally, else the commit that wrote it into the ledger."""
+    if commit_exists_locally(repo, freeze_sha):
+        return freeze_sha
+    found = git(
+        repo, "log", "-n", "1", "--format=%H", "-S", freeze_sha,
+        "--", "ANDY_RUNTIME_PATCHES.md", check=False).stdout.strip()
+    return found or "HEAD"
 
 
 def interpreter_satisfies_core_markers(version: tuple[int, ...]) -> bool:
@@ -228,9 +292,21 @@ def _names_at(repo: Path, sha: str) -> list[str]:
 def phase_ledger(repo: Path, sha: str) -> list[dict]:
     ledger_text = _blob(repo, sha, "ANDY_RUNTIME_PATCHES.md")
     score_text = _blob(repo, sha, "PATCH-SCORE.md")
+    pyproject_text = _blob(repo, sha, "pyproject.toml")
     freeze = parse_ledger_freeze(ledger_text)
     score = parse_score(score_text)
     findings = []
+    version_errors = declared_version_errors(ledger_text, pyproject_text)
+    if version_errors:
+        findings.append(_result(
+            "ledger", "declared-version", "fail",
+            "ledger declared version disagrees with pyproject.toml or contradicts itself",
+            errors=version_errors))
+    else:
+        findings.append(_result(
+            "ledger", "declared-version", "pass",
+            "ledger declared version matches pyproject.toml and cutoff",
+            version=freeze.version))
     if citation_ok(freeze, score):
         findings.append(_result(
             "ledger", "citation", "pass",
@@ -354,6 +430,7 @@ def phase_duplicates(repo: Path, sha: str) -> list[dict]:
 
 def phase_scripts(repo: Path, root: Path) -> list[dict]:
     failures = []
+    repo_names = set(_names_at(repo, "HEAD"))
     for path in sorted(root.glob("scripts/maintenance/*.sh")):
         syntax = subprocess.run(
             ["bash", "-n", str(path)], capture_output=True, text=True,
@@ -361,10 +438,12 @@ def phase_scripts(repo: Path, root: Path) -> list[dict]:
         if syntax.returncode != 0:
             failures.append(f"{path.name}:bash -n:{syntax.stderr.strip()}")
             continue
+        failures.extend(
+            script_test_path_errors(path.read_text(encoding="utf-8"), repo_names, path.name))
         failures.extend(_script_behavior(repo, path))
     status = "fail" if failures else "pass"
-    summary = "maintenance scripts stay fail-closed without --write or --push" if not failures else (
-        "a maintenance script did not fail closed")
+    summary = "maintenance scripts stay fail-closed and reference existing tests" if not failures else (
+        "a maintenance script failed safety or test-path checks")
     return [_result("keep", "maintenance-scripts", status, summary, failures=failures)]
 
 

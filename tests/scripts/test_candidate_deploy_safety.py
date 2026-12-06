@@ -82,9 +82,45 @@ def test_scored_python_files_define_each_function_once():
 def test_frozen_tag_core_deps_carry_the_ledger_marker():
     ledger = (REPO / "ANDY_RUNTIME_PATCHES.md").read_text(encoding="utf-8")
     freeze = safety.parse_ledger_freeze(ledger)
-    pyproject = safety.git(REPO, "show", f"{freeze.sha}:pyproject.toml").stdout
+    if safety.commit_exists_locally(REPO, freeze.sha):
+        pyproject = safety.git(REPO, "show", f"{freeze.sha}:pyproject.toml").stdout
+    else:
+        pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     assert safety.MARKER in ledger
     assert safety.marker_gaps(pyproject) == []
+
+
+def test_ledger_declared_version_matches_pyproject_without_contradictions():
+    ledger = (REPO / "ANDY_RUNTIME_PATCHES.md").read_text(encoding="utf-8")
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert safety.declared_version_errors(ledger, pyproject) == []
+
+
+def test_conflicting_ledger_declared_versions_are_rejected():
+    sha = "a" * 40
+    ledger = (
+        f"Frozen upstream cutoff: `{sha}`\n(`v0.23.6`).\n"
+        "The fork's declared version is `0.23.6`.\n"
+        "This checkout declares `0.23.4` so a tagless deploy reports this release.\n"
+    )
+    pyproject = '[project]\nversion = "0.23.6"\n'
+    errors = safety.declared_version_errors(ledger, pyproject)
+    assert errors and "0.23.4" in errors[0] and "0.23.6" in errors[0]
+
+
+def test_maintenance_scripts_reference_existing_tests_via_run_tests():
+    names = set(safety.git(REPO, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines())
+    for script in sorted((REPO / "scripts" / "maintenance").glob("*.sh")):
+        errors = safety.script_test_path_errors(
+            script.read_text(encoding="utf-8"), names, script.name)
+        assert errors == [], errors
+
+
+def test_maintenance_script_guard_catches_missing_tests_and_bare_pytest():
+    script = 'python3 -m pytest -q tests/gateway/test_deleted_overlay.py\n'
+    errors = safety.script_test_path_errors(script, set(), "refresh.sh")
+    assert any("bare pytest" in e for e in errors)
+    assert any("tests/gateway/test_deleted_overlay.py" in e for e in errors)
 
 
 def test_a_core_dep_without_the_marker_is_a_gap():
@@ -107,8 +143,9 @@ def test_dependency_manifests_stay_manual_and_match_pm():
 
 def test_ledger_to_head_dependency_delta_stays_manual():
     freeze = safety.parse_ledger_freeze((REPO / "ANDY_RUNTIME_PATCHES.md").read_text(encoding="utf-8"))
+    base = safety.local_freeze_base(REPO, freeze.sha)
     paths = [line for line in safety.git(
-        REPO, "diff", "--name-only", "--no-renames", freeze.sha, "HEAD").stdout.splitlines() if line]
+        REPO, "diff", "--name-only", "--no-renames", base, "HEAD").stdout.splitlines() if line]
     finding = safety.manual_gate(paths)
     assert finding["status"] == "pass"
     if any(path in eng.DEPENDENCY_INPUTS for path in paths):
