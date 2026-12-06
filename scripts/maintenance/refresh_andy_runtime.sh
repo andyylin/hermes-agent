@@ -43,19 +43,12 @@ else
 fi
 
 if $run_tests; then
-  python_bin=python3
-  if [[ -x "$repo/.venv/bin/python" ]]; then
-    python_bin="$repo/.venv/bin/python"
-  fi
-  "$python_bin" -m pytest -q \
-    tests/gateway/test_discord_free_response.py \
-    tests/gateway/test_discord_slash_commands.py \
-    tests/tools/test_discord_tool.py \
+  "$repo/scripts/run_tests.sh" \
+    tests/gateway/test_line_plugin.py \
+    tests/gateway/test_email_custom_notifications.py \
     tests/test_bitwarden_encrypted_cache_fail_closed.py \
-    tests/gateway/test_line_group_authorization.py \
-    tests/gateway/test_line_group_policies.py \
-    tests/cron/test_discord_delivery_format.py \
-    tests/gateway/test_email_custom_notifications.py
+    tests/gateway/test_mattermost_token_scope.py \
+    tests/scripts/test_candidate_deploy_safety.py
 fi
 
 new_head=$(git rev-parse HEAD)

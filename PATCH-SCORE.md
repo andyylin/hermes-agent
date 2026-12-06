@@ -1,7 +1,7 @@
 # Andy runtime patch score — v0.23.0 (`2bd378ed`)
 
 Scored against peeled tag **v0.23.0** on branch `candidate/rpi5-v0.23.0`. Ledger authority:
-`ANDY_RUNTIME_PATCHES.md` (frozen cutoff `3b421578` / v0.23.1).
+`ANDY_RUNTIME_PATCHES.md` (frozen cutoff `a6d60eda` / v0.23.6).
 This score was written when fork `main` was `771fd573` and the cutoff was the v0.22.5 peel.
 
 The pull request conflict was a split history, not a bad port. This branch now merges fork `main`
@@ -14,7 +14,7 @@ Verdicts: **KEEP** (ported on this branch), **UPSTREAM** (official v0.23.0 alrea
 | Patch | Verdict | Reason | Files touched |
 | --- | --- | --- | --- |
 | 1. LINE group collection policy | KEEP | v0.23.0 LINE plugin still allowlist-only; ported read-only archive, archive-only groups, and prefix-required dispatch. | `plugins/platforms/line/adapter.py` |
-| 2. Email notifications | KEEP | Multipart HTML/plain, RFC thread anchors, cron `email_subject_template` / `email_thread_key`, and `send_message` subject metadata ported; inbound threading unchanged (already header-driven). | `plugins/platforms/email/adapter.py`, `cron/scheduler_delivery.py`, `tools/send_message_tool.py` |
+| 2. Email notifications | KEEP | Multipart HTML/plain, RFC thread anchors, cron `email_subject_template` / `email_thread_key`, and `send_message` subject metadata ported; inbound threading unchanged (already header-driven). | `plugins/platforms/email/adapter.py`, `cron/scheduler_delivery.py`, `gateway/outbound/send.py` |
 | 3. Cron delivery integrity | UPSTREAM | Pre-agent SessionDB deferral (#96290), in-flight timeout duplicate guard, and attachment skip-on-timeout match v0.23.0 `cron/scheduler_delivery.py` / `cron/scheduler.py`. | _(none — no overlay)_ |
 | 4. Bitwarden plaintext-cache purge | KEEP | Encrypted stale fallback exists upstream; fail-closed `_purge_plaintext_disk_cache` before encrypted reads/writes was still missing. | `agent/secret_sources/bitwarden.py` |
 | 5. Memory Tree manual retrieval | KEEP (plugin) | Core overlay retired per ledger; install user plugin from `plugin-export/memory-tree` — no core files on this branch. | _(none — external plugin)_ |

@@ -47,8 +47,6 @@ KEEP scorecard for this merge (v0.23.6 resolutions):
 
 DROP and UPSTREAM-NOW items in this file were not replayed.
 
-Schema: `_config_version` moves from 53 to 54. Migration `_migrate_to_54` rewrites only a template-seeded `prompt_caching.cache_ttl: "5m"` to the new `"auto"` default. This merge does not set `prompt_caching.cache_ttl` in any host or profile config. `pyproject.toml`, `uv.lock`, and `pm/lock.json` change with the tag; deployers treat that as `needs_manual`. The tag's own `pyproject.toml` version is the `0.0.0` placeholder. This checkout declares `0.23.4` so a tagless deploy reports this release.
-
 This tag declares Python 3.14 as the only supported runtime (`pyproject.toml`
 marks every core dependency `python_version >= '3.14'`; `uv.lock` resolves
 only for `>=3.14`). `hermes_bootstrap` calls
