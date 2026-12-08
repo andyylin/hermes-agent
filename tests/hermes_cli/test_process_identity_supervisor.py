@@ -6,6 +6,8 @@ process dies without running any Python cleanup. A mocked parent death proves
 nothing about the guarantee.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import contextlib
 import io
@@ -23,8 +25,8 @@ import pytest
 from tests.waiting import wait_until
 
 from hermes_cli import process_identity
-from tools.mcp import client as mcp_tool
-from tools.mcp import lifecycle as _mcp_lifecycle
+from tools.mcp import connection as mcp_tool
+from tools.mcp import runtime as _mcp_lifecycle
 
 pytestmark = pytest.mark.platforms("posix")  # the supervisor is POSIX-only (process groups)
 
@@ -636,15 +638,15 @@ def _stdio_connection(child_pid, fake_supervisor):
     session_cm.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("tools.mcp.client.stdio_client", return_value=stdio_cm),
-        patch("tools.mcp.client.ClientSession", return_value=session_cm),
+        patch("tools.mcp.connection.stdio_client", return_value=stdio_cm),
+        patch("tools.mcp.connection.ClientSession", return_value=session_cm),
         # First call is the pids_before baseline; the second reports our child
         # as the newly spawned server.
         patch(
-            "tools.mcp.lifecycle._snapshot_child_pids",
+            "tools.mcp.runtime._snapshot_child_pids",
             side_effect=[set(), {child_pid}],
         ),
-        patch("tools.mcp.config._write_stderr_log_header"),
+        patch("tools.mcp.transport._write_stderr_log_header"),
         patch(
             "hermes_cli.process_identity._spawn_supervisor",
             return_value=fake_supervisor,
@@ -699,13 +701,10 @@ def test_a_server_that_exited_is_released_on_teardown():
         _kill(child.pid)
 
 
-@pytest.mark.live_system_guard_bypass
 @pytest.mark.skipif(not mcp_tool._MCP_AVAILABLE, reason="MCP SDK not installed")
-def test_a_server_that_survived_teardown_stays_registered(monkeypatch):
+def test_a_server_that_survived_teardown_stays_registered():
     # The case the supervisor exists for: teardown did not manage to kill it.
     # Releasing it here would hand the orphan back to nobody.
-    monkeypatch.setattr(
-        "tools.mcp_tool_stdio_shutdown.reap_stdio_servers", lambda *args, **kwargs: None)
     fake = _FakeSupervisor()
     child = subprocess.Popen(_VICTIM, start_new_session=True)
     try:
@@ -744,7 +743,7 @@ def test_scoped_teardown_of_one_owner_keeps_the_other_owner_supervised(monkeypat
     b = subprocess.Popen(_VICTIM, start_new_session=True)
     try:
         pg_a, pg_b = os.getpgid(a.pid), os.getpgid(b.pid)
-        with mcp_tool._lock:
+        with _mcp_store.lock:
             _mcp_lifecycle._stdio_pids[a.pid] = "profile-a"
             _mcp_lifecycle._stdio_pids[b.pid] = "profile-b"
             _mcp_lifecycle._stdio_pgids[a.pid] = pg_a
@@ -768,7 +767,7 @@ def test_scoped_teardown_of_one_owner_keeps_the_other_owner_supervised(monkeypat
                 p.wait(timeout=10)
             except Exception:
                 pass
-        with mcp_tool._lock:
+        with _mcp_store.lock:
             for p in (a, b):
                 _mcp_lifecycle._stdio_pids.pop(p.pid, None)
                 _mcp_lifecycle._stdio_pgids.pop(p.pid, None)

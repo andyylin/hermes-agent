@@ -42,7 +42,7 @@ concurrency:
 jobs:
   venv-holder-e2e:
     name: venv-holder live E2E (windows-latest)
-    runs-on: blacksmith-32vcpu-windows-2025
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-32vcpu-windows-2025' || 'ubuntu-24.04' }}"
     timeout-minutes: 25
     steps:
       - name: Checkout code

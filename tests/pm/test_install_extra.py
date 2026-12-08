@@ -30,6 +30,8 @@ def _lock_tools(published: list[str]) -> list[str]:
             assert name in published
     return roots
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 def test_hint_names_a_command_the_cli_accepts(monkeypatch):
     from pm import cli, runtime

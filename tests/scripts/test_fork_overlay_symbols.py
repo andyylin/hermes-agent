@@ -43,7 +43,6 @@ _GUARDED_PATHS = (
     "plugins/platforms/mattermost/adapter.py",
     "plugins/platforms/mattermost/gateway_env.py",
     "plugins/platforms/mattermost/token_scope.py",
-    "tools/mcp_tool_stdio_shutdown.py",
     "tools/skill_manager_tool.py",
     "tests/ci/test_fork_hosted_runners.py",
     "tests/gateway/test_platform_enum_references.py",
@@ -51,7 +50,6 @@ _GUARDED_PATHS = (
     "tests/scripts/test_candidate_deploy_safety.py",
     "tests/scripts/test_fork_overlay_symbols.py",
     "tests/scripts/test_rpi5_deploy.py",
-    "tests/tools/test_mcp_stdio_shutdown.py",
 )
 
 

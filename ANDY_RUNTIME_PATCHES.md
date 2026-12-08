@@ -9,24 +9,41 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `a6d60eda2aa6d0bf59189a79647ca8e35600a141`
-(`v0.23.6`). The annotated tag object is
-`da946250c0b2007b2a0b04efe51815849fa63ed3`. Exact-SHA CI and review
+Frozen upstream cutoff: `2e0157dd930767521e3f9ed1a7f61a7b59a0576d`
+(`v1.0.0`). The annotated tag object is
+`c53eb4ed1981d8343aa7f64dbdf2444b3628a7a1`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
-`3e244ff9389ecfc6f120a74775051e170123e3bb`, preceded by one `-s ours`
-merge of `v0.23.5` (`a428f5344f7`) so the merge base is `v0.23.5` and not the
-older `v0.23.4` base that the squash-merged #76 left behind (without it every
-file both tags touched conflicted, 190+ files). The previous cutoff was
-`a428f5344f777ccafe389c79d5b09384abef1437` (`v0.23.5`).
-Scored against `v0.23.6` on 2026-12-03. 20 files conflicted; the resolutions
-are in the scorecard below. `v0.23.6` moves `_config_version` from 54 to 56
-(`_migrate_to_55` records core-era use of the Labs platforms DingTalk, WeCom
-and WeCom callback, which Joi does not run; `_migrate_to_56` moves a MoA Codex
-advisor off the retired `gpt-5.5`). `pyproject.toml`, `uv.lock` and
-`pm/lock.json` change with the tag, so push-to-deploy returns `needs_manual`
-(exceptional lane, staged shared-gateway cutover). The fork's declared version
-is `0.23.6`.
+`0e1ee0fd76b5f96600838c9741559f63e5bb2599`, preceded by one `-s ours`
+merge of `v0.23.6` (`a6d60eda2aa`) because #78 was squash-merged and left
+`v0.23.5` as the merge base. Merge this PR with a merge commit (not squash) so
+the next tag's merge base is `v1.0.0` and no `-s ours` step is needed.
+The previous cutoff was `a6d60eda2aa6d0bf59189a79647ca8e35600a141` (`v0.23.6`).
+Scored against `v1.0.0` on 2026-12-09. 16 files conflicted; the resolutions
+are in the scorecard below. `v1.0.0` moves `_config_version` from 56 to 57
+(`delegation.max_iterations: 250` is treated as the old default and removed,
+so subagents run uncapped; Default, Dad, Wife and utility-agent all carry 250
+today, so restore it on Default after the stamp if the cap is still wanted).
+`pyproject.toml`, `uv.lock`, `setup.py` and `pm/lock.json` change with the
+tag, so push-to-deploy returns `needs_manual` (exceptional lane, staged
+shared-gateway cutover). The fork's declared version is `1.0.0`.
+
+v1.0.0 upgrade notes that touch this host: legacy body-only
+`X-Webhook-Signature` webhook deliveries are rejected with 401 (senders must
+use `X-Webhook-Signature-V2` + `X-Webhook-Timestamp`); Feishu, Weixin, QQ Bot,
+DingTalk, WeCom and Yuanbao left core as plugins; `hermes_state` / `SessionDB`
+are a warn-once stand-in until v0.27.0; `/reload-mcp` and `/reload-skills` are
+now `/reload mcp` and `/reload skills`; `dashboard.sessions` defaults to
+`gateway`.
+
+v1.0.0 rewrote `tools/mcp` (`lifecycle.py`, `server_run.py`, `common.py`
+and more were deleted; shutdown now lives in `tools/mcp/runtime.py`, which
+already reaps stdio process groups SIGTERM → 2 s → SIGKILL). The fork's
+unlisted MCP stdio-shutdown overlay (`tools/mcp_tool_stdio_shutdown.py`,
+`mcp.stdio_shutdown_grace_seconds`, the per-profile `reap_stdio` budget) was
+dropped in this merge as UPSTREAM-NOW; it was never a ledger KEEP.
+`tests/scripts/test_fork_overlay_imports.py` now fails when a guarded fork
+file imports a first-party module or name the tag removed.
 
 Upstream moved some files this merge touches: `tools/process_registry.py` is now
 a generated shim over `terminal_backends/process_registry.py` (the
@@ -34,7 +51,11 @@ a generated shim over `terminal_backends/process_registry.py` (the
 launcher lives in `bots/desktop/launcher.sh` (the `pick_xvnc` Xtigervnc
 selection is carried there and in the leftover `tools/bot_desktop/launcher.sh`).
 
-KEEP scorecard for this merge (v0.23.6 resolutions):
+KEEP scorecard for this merge (v1.0.0 resolutions; items 1, 4, 5, 6, 7 and 8 merged cleanly, 2 and 3 were conflict-resolved preserving KEEP):
+
+v1.0.0 notes: KEEP 2 keeps the cron email subject metadata ahead of the new upstream `session_id` route metadata in `cron/scheduler_delivery.py`; KEEP 3 keeps the fork `_write` retry path for `create_execution` in `cron/executions.py`. The fork-hosted-runner rewrite (bare `blacksmith-*` labels → `ubuntu-24.04` off NousResearch) was re-applied to every workflow.
+
+v0.23.6 scorecard (kept for history):
 
 1. LINE group collection — merged cleanly (allow, read-only archive, archive-and-dispatch, prefix-required).
 2. Email notifications — conflict-resolved preserving KEEP. Multi-attachment sends still pass `metadata=` for subject and RFC threading. Cron standalone delivery still forwards `email_subject_template` / `email_thread_key`. Upstream `hash_for_log` on the log line is kept.
