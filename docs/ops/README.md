@@ -66,7 +66,9 @@ gateway is idle.
      `degraded`, its heartbeat is fresh, and `active_agents` is 0.
      `active_agents` already sums chat turns, cron jobs, API runs, and
      deferred workers (`GatewayRunner._active_work_count`). That has to hold
-     for 20 s. Then the deploy writes the official drain marker
+     for 20 s, and only for a managed gateway unit. A standalone gateway is
+     not waited on and does not receive the drain marker. Then the deploy
+     writes the official drain marker
      (`gateway.drain_control.write_drain_request`, `suppress_notification`),
      so new turns are refused and no "shutting down" broadcast goes out. If a
      turn slipped in, the deploy waits up to 120 s for it, then clears the
@@ -95,9 +97,14 @@ gateway is idle.
      `is-active`. A follower whose `systemctl is-enabled` state is `masked`,
      `masked-runtime`, `disabled`, or `not-found` is not required: it is
      logged as skipped and does not fail the check or trigger a rollback.
-     `GET /health` must return `status: ok`, and every live gateway must
-     report `code_sha == target`. A failure of a required unit, `/health`, or
-     `code_sha` runs the idle gate again and resets to the previous SHA.
+     `GET /health` must return `status: ok`. Only the managed gateway units
+     count: each must be `running` with `code_sha == target`. A degraded
+     required gateway fails this check. A standalone gateway is ignored — one
+     started with `--idle-exit`, or any live gateway whose pid is not the
+     MainPID of a required gateway unit. The log line records pid, profile
+     and reason, and the deploy leaves that process running. A failure of a
+     required unit, `/health`, or a managed gateway runs the idle gate again
+     and resets to the previous SHA.
      The same check runs after that reset. If the reset did not move the
      checkout, the recorded outcome says so and does not claim the previous
      SHA was restored. The same rollback runs for every other non-zero exit
@@ -113,7 +120,8 @@ logs `drift: ...` to the journal when any of these is true:
 
 - the live checkout is not at the deployed SHA, or has modified or untracked
   files (paths only);
-- a running gateway's `code_sha` is not the last restarted SHA;
+- a managed gateway's `code_sha` is not the last restarted SHA (standalone
+  and `--idle-exit` gateways are ignored);
 - a deployed diff still needs a restart;
 - the last deploy rolled back, failed, or needs manual work;
 - a follower unit failed to restart on the last deploy;
@@ -138,15 +146,17 @@ follower was treated as required, and that SHA is already what `HEAD` and the
 gateways are running, record it without restarting or moving anything. Dry-run
 first; it prints the `state.json` change and writes nothing. The real command
 refuses unless `HEAD` is that SHA, the required units are active, and every
-live gateway's `code_sha` is that SHA. It then sets `deployed_sha` and
+managed gateway is `running` at that `code_sha`. Standalone gateways are
+ignored on the same rule as health. It then sets `deployed_sha` and
 `runtime_sha`, removes that SHA from `failed_shas`, and clears a `last_result`
-that names it:
+that names it. With Default and group-assistant already on `3c39969b` and a
+standalone `utility-agent` left running:
 
 ```bash
 python3 ~/.hermes/hermes-agent/docs/ops/rpi5_deploy.py record-deployed \
-  --home ~/.hermes --sha f3c46680a8afae1aaec85e8f5cdcee6dc0a247ea --dry-run
+  --home ~/.hermes --sha 3c39969b3e4c002f9742a5027ea896c94050e44c --dry-run
 python3 ~/.hermes/hermes-agent/docs/ops/rpi5_deploy.py record-deployed \
-  --home ~/.hermes --sha f3c46680a8afae1aaec85e8f5cdcee6dc0a247ea
+  --home ~/.hermes --sha 3c39969b3e4c002f9742a5027ea896c94050e44c
 ```
 
 ### One-time setup (Andy)

@@ -56,6 +56,7 @@ def cmd_idle(args: argparse.Namespace) -> int:
         record = read_runtime_status(home / "gateway_state.json")
         live = runtime_status_pid_is_live(record)
         record = record or {}
+        argv = record.get("argv")
         homes.append({
             "home": str(home),
             "live": live,
@@ -63,6 +64,10 @@ def cmd_idle(args: argparse.Namespace) -> int:
             "active_agents": parse_active_agents(record.get("active_agents")),
             "stale": runtime_status_is_stale(record),
             "code_sha": record.get("code_sha"),
+            # pid and argv let the listener match a unit's MainPID and spot
+            # ``--idle-exit`` without a second process listing.
+            "pid": record.get("pid"),
+            "argv": argv if isinstance(argv, list) else [],
         })
     return _emit({"ok": True, "homes": homes})
 

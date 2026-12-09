@@ -13,20 +13,23 @@ Order of a restart deploy:
 0. Stage and import-check the release, then run the probe's ``preflight``
    through the live checkout's launcher. A failure ends the deploy before
    anything is drained or stopped.
-1. Wait until every live gateway reports ``active_agents == 0`` while serving,
-   continuously for ``idle_settle_seconds``. Nothing is drained yet.
-2. Write the drain marker (``suppress_notification``). New turns are refused,
-   and in-flight work finishes. If work is still active after
-   ``drain_confirm_seconds``, clear the marker and go back to step 1. No turn
-   is interrupted.
+1. Wait until every managed gateway reports ``active_agents == 0`` while
+   serving, continuously for ``idle_settle_seconds``. Standalone gateways are
+   not waited on. Nothing is drained yet.
+2. Write the drain marker (``suppress_notification``) on managed gateways
+   only. New turns are refused, and in-flight work finishes. If work is still
+   active after ``drain_confirm_seconds``, clear the marker and go back to
+   step 1. No turn is interrupted. A standalone gateway is not drained.
 3. Stop the units, clear the marker (a same-epoch marker would park the fresh
    gateway in ``draining``), fast-forward, re-stamp, start.
-4. Health: required units active, ``/health`` ok, each live gateway's
-   ``code_sha`` is the target. A follower that ``systemctl is-enabled`` reports
-   as masked, masked-runtime, disabled, or not-found is not required and is
-   logged as skipped. On a required-unit, ``/health``, or ``code_sha`` failure,
-   the same gate runs again and the previous SHA goes back. If that reset does
-   not move the checkout, the outcome says so.
+4. Health: required units active, ``/health`` ok, and each managed gateway
+   ``running`` with ``code_sha`` equal to the target. A follower that
+   ``systemctl is-enabled`` reports as masked, masked-runtime, disabled, or
+   not-found is not required and is logged as skipped. A live gateway started
+   with ``--idle-exit``, or whose pid is not the MainPID of a required gateway
+   unit, is logged and left running. On a required-unit, ``/health``, or
+   managed-gateway failure, the same gate runs again and the previous SHA goes
+   back. If that reset does not move the checkout, the outcome says so.
 """
 
 from __future__ import annotations
@@ -71,6 +74,8 @@ DEPLOYER_FILES = (
     "docs/ops/rpi5_deploy_probe.py",
 )
 UNIT_TEMPLATE_PREFIX = "docs/ops/systemd/"
+# Idle treats degraded as serving so a degraded stray does not hold the idle gate.
+# Health does not: a required gateway has to be running.
 SERVING_STATES = frozenset({"running", "degraded"})
 _KIND_RANK = {"noop": 0, "hot": 1, "restart": 2, "manual": 3}
 
@@ -327,6 +332,10 @@ class Host:
             return ""
         return done.stdout.strip()
 
+    def unit_main_pid(self, unit: Unit) -> Optional[int]:
+        """The unit's MainPID, or None when systemd has no process for it."""
+        return _as_pid(self.unit_show(unit, "MainPID"))
+
     def unit_active_enter_time(self, unit: Unit) -> Optional[datetime]:
         raw = self.unit_show(unit, "ActiveEnterTimestamp")
         if not raw or raw == "n/a":
@@ -375,6 +384,14 @@ class Result:
         return self.outcome in {"deployed", "already_deployed", "superseded"}
 
 
+@dataclass(frozen=True)
+class GatewaySet:
+    """Live gateways the deploy judges, and live ones it leaves alone."""
+
+    managed: tuple[dict, ...]
+    ignored: tuple[dict, ...]
+
+
 def _busy(home: dict[str, Any], *, strict: bool) -> bool:
     """Strict (before a deploy) fails closed: a live gateway is idle only when it is serving, fresh,
     and has no work. Lenient (before a rollback) only waits for real work: the release being
@@ -386,6 +403,52 @@ def _busy(home: dict[str, Any], *, strict: bool) -> bool:
     return strict and (bool(home.get("stale")) or home.get("state") not in SERVING_STATES)
 
 
+def _as_pid(value: Any) -> Optional[int]:
+    try:
+        pid = int(value)
+    except (TypeError, ValueError):
+        return None
+    return pid or None
+
+
+def gateway_ignore_reason(home: dict, owned_pids: set[int]) -> Optional[str]:
+    """Why a live gateway is outside the deploy's managed set, else None.
+
+    ``--idle-exit`` processes and pids that are not a required gateway unit's
+    MainPID are standalone. Callers log them and do not signal them.
+    """
+    argv = home.get("argv") or []
+    if isinstance(argv, str):
+        argv = argv.split()
+    if any(str(part) == "--idle-exit" for part in argv):
+        return "idle-exit"
+    pid = _as_pid(home.get("pid"))
+    if pid is None or pid not in owned_pids:
+        return "not a managed unit"
+    return None
+
+
+def _gateway_profile(home: str, default_home: Path) -> str:
+    path = Path(home)
+    try:
+        if path.resolve() == Path(default_home).resolve():
+            return "default"
+    except OSError:
+        pass
+    return path.name or home
+
+
+def _managed_home_problems(label: str, home: dict, sha: str) -> list[str]:
+    problems = []
+    state = home.get("state")
+    if state != "running":
+        problems.append(f"managed gateway {label} is {state}")
+    got = home.get("code_sha")
+    if got != sha:
+        problems.append(f"managed gateway {label} runs {got}, not {sha}")
+    return problems
+
+
 class Deployer:
     def __init__(self, config: DeployConfig, host: Host, store: StateStore):
         self.config = config
@@ -394,6 +457,7 @@ class Deployer:
         self.wake = threading.Event()
         self._last_swap_error: Optional[BaseException] = None
         self._skip_logged: set[str] = set()
+        self._ignored_logged: set[tuple] = set()
 
     def request(self, sha: str) -> tuple[int, str]:
         """Queue *sha*; the newest request wins. Older, already-deployed and failed SHAs are refused."""
@@ -579,9 +643,12 @@ class Deployer:
         while True:
             if target is not None and self._superseded(target):
                 return None
-            homes = self._probe_homes(python)
+            # Same set as health, record-deployed and drift. Draining a stray
+            # would signal a process this deploy does not own.
+            gateways = self.gateway_set(python)
+            managed = list(gateways.managed) if gateways is not None else None
             now = self.host.monotonic()
-            busy = homes is None or any(_busy(h, strict=strict) for h in homes)
+            busy = managed is None or any(_busy(h, strict=strict) for h in managed)
             if busy:
                 idle_since = None
                 if now - last_report >= cfg.idle_report_seconds:
@@ -590,7 +657,7 @@ class Deployer:
             elif idle_since is None:
                 idle_since = now
             if idle_since is not None and now - idle_since >= cfg.idle_settle_seconds:
-                return homes
+                return managed
             self.host.sleep(cfg.idle_poll_seconds)
 
     def _drain_settles(self, python: str, live: list[Path]) -> bool:
@@ -698,9 +765,13 @@ class Deployer:
                 return False
         if not self.host.health(self.config.health_url):
             return False
-        homes = self._probe_homes(python)
-        live = [h for h in homes or [] if h.get("live")]
-        return bool(live) and all(h.get("code_sha") == sha and h.get("state") in SERVING_STATES for h in live)
+        gateways = self.gateway_set(python)
+        if gateways is None:
+            return False
+        problems = self._managed_gateway_problems(sha, gateways)
+        for problem in problems:
+            log.info("health: %s", problem)
+        return not problems
 
     def _follower_names(self) -> set[str]:
         return {unit.name for unit in self.resolved_follower_units()}
@@ -720,6 +791,78 @@ class Deployer:
     def required_units(self) -> tuple[Unit, ...]:
         """Configured units that must be active. Masked or disabled followers are omitted."""
         return tuple(unit for unit in self.config.units if self._follower_enablement_skip(unit) is None)
+
+    def _gateway_units(self) -> tuple[Unit, ...]:
+        """Required units this deploy restarts as gateways. Followers are not gateways."""
+        followers = self._follower_names()
+        return tuple(unit for unit in self.required_units() if unit.name not in followers)
+
+    def _log_ignored_gateway(self, home: dict, reason: str) -> None:
+        pid = _as_pid(home.get("pid"))
+        profile = _gateway_profile(str(home.get("home") or ""), self.config.home)
+        key = (pid, profile, reason)
+        if key in self._ignored_logged:
+            return
+        self._ignored_logged.add(key)
+        log.info(
+            "ignoring gateway pid=%s profile=%s reason=%s",
+            pid if pid is not None else "unknown", profile, reason,
+        )
+
+    def gateway_set(self, python: str) -> Optional[GatewaySet]:
+        """The live gateways health, record-deployed and drift judge.
+
+        A live gateway counts only when its pid is the MainPID of a required
+        gateway unit and its argv is not ``--idle-exit``. Every other live
+        gateway is logged with pid, profile and reason and left running.
+        None when the probe failed.
+        """
+        homes = self._probe_homes(python)
+        if homes is None:
+            return None
+        owned: set[int] = set()
+        for unit in self._gateway_units():
+            pid = self.host.unit_main_pid(unit)
+            if pid is not None:
+                owned.add(pid)
+        managed: list[dict] = []
+        ignored: list[dict] = []
+        for home in homes:
+            if not home.get("live"):
+                continue
+            reason = gateway_ignore_reason(home, owned)
+            if reason is None:
+                managed.append(home)
+                continue
+            ignored.append(home)
+            self._log_ignored_gateway(home, reason)
+        return GatewaySet(tuple(managed), tuple(ignored))
+
+    def _managed_gateway_problems(self, sha: str, gateways: GatewaySet) -> list[str]:
+        """Failures of the managed set. Ignored gateways are not judged."""
+        units = self._gateway_units()
+        pid_unit: dict[int, Unit] = {}
+        for unit in units:
+            pid = self.host.unit_main_pid(unit)
+            if pid is not None:
+                pid_unit[pid] = unit
+        problems: list[str] = []
+        seen: set[int] = set()
+        for home in gateways.managed:
+            pid = _as_pid(home.get("pid"))
+            unit = pid_unit.get(pid) if pid is not None else None
+            if pid is not None:
+                seen.add(pid)
+            profile = _gateway_profile(str(home.get("home") or ""), self.config.home)
+            label = f"{profile} ({unit.name})" if unit is not None else profile
+            problems.extend(_managed_home_problems(label, home, sha))
+        if not units:
+            problems.append("no required gateway unit is configured")
+        for unit in units:
+            pid = self.host.unit_main_pid(unit)
+            if pid is None or pid not in seen:
+                problems.append(f"required gateway {unit.name} is not running")
+        return problems
 
     def _record_deployed(self, target: str, current: str, plan: Plan, *, restarted: bool, python: str) -> None:
         state = self.store.load()
@@ -833,17 +976,10 @@ def record_deployed_problems(deployer: Deployer, sha: str) -> list[str]:
     for unit in deployer.required_units():
         if not deployer.host.systemctl("is-active", unit):
             problems.append(f"required unit {unit.name} is not active")
-    homes = deployer._probe_homes(deployer._pm_python())
-    if homes is None:
+    gateways = deployer.gateway_set(deployer._pm_python())
+    if gateways is None:
         return [*problems, "could not read gateway code_sha"]
-    live = [home for home in homes if home.get("live")]
-    if not live:
-        problems.append("no live gateway reports code_sha")
-    for home in live:
-        got = home.get("code_sha")
-        if got != sha:
-            problems.append(f"gateway in {home['home']} runs {got}, not {sha}")
-    return problems
+    return [*problems, *deployer._managed_gateway_problems(sha, gateways)]
 
 
 def reconcile_runtime_sha(deployer: Deployer) -> tuple[bool, str]:
@@ -869,13 +1005,13 @@ def runtime_problems(deployer: Deployer, state: DeployState) -> list[str]:
         if owed.kind == "restart":
             problems.append(f"deployed {state.deployed_sha} needs a restart; gateways run {state.runtime_sha}")
     python = deployer._pm_python()
-    homes = deployer._probe_homes(python)
-    if homes is None:
+    gateways = deployer.gateway_set(python)
+    if gateways is None:
         return [*problems, "could not read gateway state"]
-    for home in homes:
-        sha = home.get("code_sha")
-        if home.get("live") and sha and sha != state.runtime_sha:
-            problems.append(f"gateway in {home['home']} runs {sha}, expected {state.runtime_sha}")
+    for home in gateways.managed:
+        running = home.get("code_sha")
+        if running and running != state.runtime_sha:
+            problems.append(f"gateway in {home['home']} runs {running}, expected {state.runtime_sha}")
     return problems
 
 
