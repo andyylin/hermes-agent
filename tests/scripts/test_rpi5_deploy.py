@@ -8,6 +8,7 @@ activity is a function of time and drain state.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -73,6 +74,11 @@ class FakeHost(eng.Host):
         self.restart_failures: set[str] = set()
         self.inactive_after_restart: set[str] = set()
         self.failing_launcher_probes: set[str] = set()
+        self.gateway_pid = 1000
+        self.gateway_state = "running"
+        self.pin_code_sha: Optional[str] = None
+        self.main_pids = {"hermes-gateway.service": 1000}
+        self.extra_gateways: list[dict] = []
 
     def _is_gateway(self, unit: eng.Unit) -> bool:
         return unit.name == "hermes-gateway.service"
@@ -82,13 +88,18 @@ class FakeHost(eng.Host):
         if command == "venv-python":
             return {"ok": True, "python": "pm-python"}
         if command == "homes":
-            return {"ok": True, "homes": [str(self.config.home)]}
+            homes = [str(self.config.home), *[gateway["home"] for gateway in self.extra_gateways]]
+            return {"ok": True, "homes": homes}
         if command == "idle":
             self.last_active = self.activity(self) if self.live else 0
-            state = "draining" if self.draining else "running"
-            return {"ok": True, "homes": [{
+            state = "draining" if self.draining else self.gateway_state
+            homes = [{
                 "home": str(self.config.home), "live": self.live, "state": state,
-                "active_agents": self.last_active, "stale": self.stale(self), "code_sha": self.running_sha}]}
+                "active_agents": self.last_active, "stale": self.stale(self),
+                "code_sha": self.running_sha, "pid": self.gateway_pid,
+                "argv": ["hermes", "gateway", "run"],
+            }, *self.extra_gateways]
+            return {"ok": True, "homes": homes}
         if command == "drain":
             self.draining = args[0] == "on"
             self.drain_count += self.draining
@@ -113,7 +124,7 @@ class FakeHost(eng.Host):
             self.unit_enter_monotonic[unit.name] = self.clock
             if self._is_gateway(unit):
                 self.live = True
-                self.running_sha = self.git("rev-parse", "HEAD")
+                self.running_sha = self.pin_code_sha or self.git("rev-parse", "HEAD")
                 if eng.DEFAULT_FOLLOWER_UNIT in self.listed_units:
                     self.active_units.add(eng.DEFAULT_FOLLOWER_UNIT)
                     self.unit_enter_monotonic[eng.DEFAULT_FOLLOWER_UNIT] = self.clock
@@ -140,6 +151,12 @@ class FakeHost(eng.Host):
 
     def unit_listed(self, unit):
         return unit.name in self.listed_units
+
+    def unit_main_pid(self, unit):
+        self.events.append(("systemctl", "show", unit.name, "MainPID"))
+        if unit.name in self.force_inactive:
+            return None
+        return self.main_pids.get(unit.name)
 
     def restart_unit(self, unit):
         return self.systemctl("restart", unit)
@@ -537,6 +554,8 @@ def test_the_probe_reads_gateway_work_through_hermes_own_status_contract(tmp_pat
 
     assert home["live"] is True
     assert home["active_agents"] == 2
+    assert home["pid"] == os.getpid()
+    assert home["argv"] == ["hermes", "gateway", "run"]
     assert eng._busy(home, strict=True)
 
 
@@ -936,3 +955,143 @@ def test_record_deployed_clears_failed_shas_and_records_the_running_sha(site):
     assert site.head() == target
     assert not any(event[1] in {"stop", "start", "restart"} for event in site.host.events)
     assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 0
+
+
+STRAY_PID = 697694
+STRAY_SHA = "69114060" + "a" * 32
+
+
+def _stray(site, *, code_sha: str, state: str = "degraded", argv=None, pid: int = STRAY_PID) -> dict:
+    """A live gateway that is not one of the deploy's units."""
+    gateway = {
+        "home": str(site.config.home / "profiles" / "utility-agent"),
+        "live": True,
+        "state": state,
+        "active_agents": 0,
+        "stale": False,
+        "code_sha": code_sha,
+        "pid": pid,
+        "argv": ["hermes", "gateway", "run", "--idle-exit"] if argv is None else list(argv),
+    }
+    site.host.extra_gateways.append(gateway)
+    return gateway
+
+
+def _no_stray_signal(site) -> None:
+    assert not any(str(STRAY_PID) in str(event) for event in site.host.events)
+    signalled = {"stop", "start", "restart", "kill", "drain"}
+    assert not any(
+        "utility-agent" in str(event) and event[1] in signalled for event in site.host.events
+    )
+
+
+def test_idle_exit_gateway_on_old_sha_does_not_block_record_deployed(site, caplog):
+    caplog.set_level(logging.INFO, logger="rpi5-deploy")
+    target = _hand_deploy(site)
+    _stray(site, code_sha=site.base, state="degraded")
+    site.store.update(deployed_sha=site.base, runtime_sha=site.base, failed_shas=[target])
+    before = site.store.path.read_bytes()
+
+    assert rd.cmd_record_deployed(site.config, sha=target, dry_run=True, host=site.host) == 0
+
+    assert site.store.path.read_bytes() == before
+    assert rd.cmd_record_deployed(site.config, sha=target, host=site.host) == 0
+    state = site.store.load()
+    assert (state.deployed_sha, state.runtime_sha) == (target, target)
+    assert target not in state.failed_shas
+    assert not any(event[1] in {"stop", "start", "restart"} for event in site.host.events)
+    _no_stray_signal(site)
+    assert f"ignoring gateway pid={STRAY_PID} profile=utility-agent reason=idle-exit" in caplog.text
+
+
+def test_degraded_non_unit_gateway_does_not_fail_health_or_roll_back(site, caplog):
+    caplog.set_level(logging.INFO, logger="rpi5-deploy")
+    _stray(site, code_sha=STRAY_SHA, state="degraded", argv=["hermes", "gateway", "run"])
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "deployed"
+    assert site.head() == target
+    assert site.store.load().failed_shas == []
+    assert site.store.load().deployed_sha == target
+    assert len(_gateway_stops(site)) == 1
+    _no_stray_signal(site)
+    assert f"ignoring gateway pid={STRAY_PID} profile=utility-agent reason=not a managed unit" in caplog.text
+
+
+def test_drift_ignores_a_stray_gateway(site, caplog):
+    caplog.set_level(logging.INFO, logger="rpi5-deploy")
+    _stray(site, code_sha=STRAY_SHA, state="degraded")
+
+    assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 0
+
+    assert f"ignoring gateway pid={STRAY_PID} profile=utility-agent reason=idle-exit" in caplog.text
+    _no_stray_signal(site)
+
+
+def test_required_gateway_on_wrong_sha_still_refuses_record_deployed(site, capsys):
+    target = _hand_deploy(site)
+    _stray(site, code_sha="b" * 40, state="running")
+    site.host.running_sha = site.base
+    before = site.store.path.read_bytes()
+
+    assert rd.cmd_record_deployed(site.config, sha=target, host=site.host) == 1
+
+    err = capsys.readouterr().err
+    assert "utility-agent" not in err
+    assert "hermes-gateway.service" in err
+    assert site.base in err
+    assert site.store.path.read_bytes() == before
+    assert not any(event[1] in {"stop", "start", "restart"} for event in site.host.events)
+    _no_stray_signal(site)
+
+
+def test_required_gateway_on_wrong_sha_still_fails_health(site):
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    site.host.pin_code_sha = site.base
+    _stray(site, code_sha=target, state="running", argv=["hermes", "gateway", "run"])
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "rolled_back"
+    assert "restored" in result.detail
+    assert site.head() == site.base
+    assert target in site.store.load().failed_shas
+    _no_stray_signal(site)
+
+
+def test_degraded_required_gateway_still_fails_health(site):
+    site.host.gateway_state = "degraded"
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "rollback_failed"
+    assert site.head() == site.base
+    assert target in site.store.load().failed_shas
+    assert site.store.load().deployed_sha == site.base
+    assert len(_gateway_stops(site)) == 2
+    assert eng.record_deployed_problems(site.deployer, site.base)
+
+
+def test_health_record_deployed_and_drift_use_the_same_gateway_set(site, monkeypatch):
+    stray = _stray(site, code_sha=STRAY_SHA, state="degraded")
+    python = site.deployer._pm_python()
+    head = site.head()
+    gateways = site.deployer.gateway_set(python)
+
+    assert [home["home"] for home in gateways.managed] == [str(site.config.home)]
+    assert [home["pid"] for home in gateways.ignored] == [STRAY_PID]
+    assert site.deployer._health_once(python, head) is True
+    assert eng.record_deployed_problems(site.deployer, head) == []
+    assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 0
+
+    def only_stray(self, _python):
+        return eng.GatewaySet(managed=(stray,), ignored=())
+
+    monkeypatch.setattr(eng.Deployer, "gateway_set", only_stray)
+
+    assert site.deployer._health_once(python, head) is False
+    assert eng.record_deployed_problems(site.deployer, head)
+    assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 1
