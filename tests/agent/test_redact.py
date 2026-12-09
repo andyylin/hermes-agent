@@ -632,13 +632,11 @@ class TestTelegramTokens:
         terminal-output redaction. The colon is what routes the text through
         the Telegram pass.
         """
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         n = 100_000
+        built = lambda length: "_typelessdata: " + "0" * length + "\n"
         assert assert_linear(
-            lambda sample: redact_sensitive_text(sample, force=True),
-            lambda length: "_typelessdata: " + "0" * length + "\n",
-            n,
-        ) == "_typelessdata: " + "0" * n + "\n"
+            lambda sample: redact_sensitive_text(sample, force=True), built, n,
+        ) == built(n)
 
     def test_token_after_long_digit_run_still_redacted(self):
         # The lookbehind must not change matching: a real token whose id
@@ -1027,7 +1025,6 @@ class TestConfigKeyRedosResistance:
 
     def test_long_dotted_run_completes_fast(self):
         # 100 dotted segments with no '=' — worst case for the old pattern.
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         n = 100
         text = ".".join(["segment"] * n) + " end"
         assert assert_linear(
@@ -1044,7 +1041,6 @@ class TestConfigKeyRedosResistance:
         test includes a keyword but no '=' so the regex runs and must still
         complete quickly thanks to the possessive quantifiers.
         """
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         n = 100
         text = ".".join(["segment"] * n) + ".token end"
         assert assert_linear(
@@ -1066,7 +1062,6 @@ class TestConfigKeyRedosResistance:
         # value followed by '=' without containing a secret-key suffix.  The
         # old unanchored lowercase-env pattern retried its greedy prefix from
         # every byte, making this quadratic while holding the GIL.
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         n = 20_000
         assert assert_linear(
             lambda sample: redact_sensitive_text(sample, force=True),
@@ -1083,7 +1078,6 @@ class TestConfigKeyRedosResistance:
         run-start lookbehind the sub retries that prefix from every byte of
         the run (quadratic while holding the GIL).
         """
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         n = 15_000
         result = assert_linear(
             lambda sample: redact_sensitive_text(sample, force=True),
@@ -1097,7 +1091,6 @@ class TestConfigKeyRedosResistance:
         # 100 lines of a long dotted key with a secret keyword but no
         # matching colon-value form — stresses the regex without matching.
         # The dotted-segment count is what used to backtrack; scale that.
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         def build(length):
             line = "a." * length + "token not_an_assignment"
             return "\n".join([line] * 100)
@@ -1530,7 +1523,6 @@ class TestSecretFileAssignmentRedaction:
                                     force=True, file_read=True, secret_file=True)
         assert out.startswith(rc) and self.SYNTH not in out and "5|MAX_TOKENS: 100" in out and "~/pw" not in out
         # The gutter-tolerant anchors must stay linear: a wide indented line is not a stall.
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         wide_n = 20000
         assert assert_linear(
             lambda sample: redact_sensitive_text(sample, force=True, file_read=True, secret_file=True),
@@ -1901,7 +1893,6 @@ class TestFlagAndKeyShapedCredentials:
             blocks = max(1, n * 160 // 8000)
             return ('--password "' + "a" * 600 + "\n") * blocks + "--password '" * n
 
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         assert_linear(lambda sample: redact_sensitive_text(sample, force=True), build, 8000)
 
     @pytest.mark.parametrize("text", [
@@ -2003,7 +1994,6 @@ class TestPasswordOnlyConnStrings:
         assert redact_sensitive_text(text, force=True) == text
 
     def test_repeated_scheme_prefixes_scan_in_linear_time(self):
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         for unit in ("redis://:", "redis://u:"):
             assert_linear(
                 lambda sample: redact_sensitive_text(sample, force=True),

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-import hermes_cli.cli_render as cli_render
+from hermes_cli import cli_render
 
 
 @pytest.fixture

@@ -46,7 +46,10 @@ jobs:
     # on the split without a planning job.
     name: Run tests (${{ matrix.slice }}/6)
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
-    timeout-minutes: 30
+    # 24 workers on a 4-vCPU hosted runner blow the 600s pooled-batch cap and
+    # SIGKILL most of the slice. The fork matches worker count to the machine
+    # and gives each batch the longer file timeout.
+    timeout-minutes: ${{ github.repository_owner == 'NousResearch' && 30 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -119,8 +122,8 @@ jobs:
           HERMES_TEST_SLICE: ${{ matrix.slice }}/6
           HERMES_TEST_FORKSERVER: "1"
           HERMES_TEST_POOLED: "1"
-          HERMES_TEST_WORKERS: 24
-          HERMES_TEST_FILE_TIMEOUT: 600
+          HERMES_TEST_WORKERS: ${{ github.repository_owner == 'NousResearch' && '24' || '4' }}
+          HERMES_TEST_FILE_TIMEOUT: ${{ github.repository_owner == 'NousResearch' && '600' || '1800' }}
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""

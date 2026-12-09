@@ -1214,11 +1214,8 @@ class TestQuotedCommandWordVariants:
     def test_many_quoted_command_words_stay_bounded_in_both_passes(self):
         def build(n):
             return "\n".join(f'"key{i}": "line {i} with some text"' for i in range(n))
-
         def scan(cmd):
             return detect_hardline_command(cmd), detect_dangerous_command(cmd)
-
-        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
         assert assert_linear(scan, build, 460) == ((False, None), (False, None, None))
 
     def test_obfuscated_command_words_still_detected_when_merged_into_one_variant(self):

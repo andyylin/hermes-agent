@@ -84,8 +84,11 @@ concurrency:
 jobs:
   os-tests:
     name: ${{ matrix.name }}
-    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || (contains(matrix.runner, 'macos') && 'macos-latest' || 'ubuntu-24.04')) }}"
-    timeout-minutes: ${{ matrix.timeout || 30 }}
+    # macOS-latest on this fork sat in the queue and was cancelled without a
+    # runner. The macOS cell runs on ubuntu-24.04 here and the test step
+    # exits before pytest. Upstream still uses the matrix runner.
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-24.04') }}"
+    timeout-minutes: ${{ github.repository_owner == 'NousResearch' && (matrix.timeout || 30) || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -343,7 +346,9 @@ jobs:
             -v --tb=short
         env:
           # Per row: see the matrix comments.
-          HERMES_TEST_WORKERS: ${{ matrix.workers }}
+          # 16 workers on windows-latest (4 vCPU) pushed the pipe-drain flood
+          # past its 25s budget. Upstream keeps the matrix worker count.
+          HERMES_TEST_WORKERS: ${{ github.repository_owner == 'NousResearch' && matrix.workers || '4' }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
