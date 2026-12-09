@@ -198,7 +198,11 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             wire = next(r['wire'] for r in peer.requests if r['text'] == name)
             # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
             turns = [str(m.get('content', '')) for m in json.loads(wire)]
-            assert 'SUMMARY_RETAINED_FACTS' in wire and not any(t.startswith('PRESSURE_1 ') for t in turns), name
+            # protect_first_n keeps PRESSURE_0. The lean tail is a token budget, so later
+            # pressure turns stay verbatim; the exchange that was actually summarized no
+            # longer appears as its own reply, and its facts live only in the handoff.
+            assert 'SUMMARY_RETAINED_FACTS' in wire, name
+            assert not any('ACK_PRESSURE_0' in t for t in turns), name
         settled = admissions()
         assert {r['target_session_id'] for r in settled} == {sid}
         assert [r['request_id'] for r in settled][-3:] == list(FOLLOWERS)

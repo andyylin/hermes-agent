@@ -1425,3 +1425,17 @@ def consume_detached_handler_exception(task: asyncio.Task) -> None:
 def append_text(existing: Optional[str], new: Optional[str]) -> str:
     """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
     return f"{existing}\n{new}" if existing else (new or "")
+
+
+def own_line_tag_spans(text: str, spans: list) -> list:
+    """A whole-line tag also takes the newline after it.
+
+    ``Before\\nMEDIA:x\\nAfter`` stays ``Before\\nAfter``. A blank line on both
+    sides remains a paragraph break once the leftover run is collapsed.
+    """
+    expanded = []
+    for start, end in spans:
+        if start > 0 and text[start - 1] == "\n" and end < len(text) and text[end] == "\n":
+            end += 1
+        expanded.append((start, end))
+    return expanded
