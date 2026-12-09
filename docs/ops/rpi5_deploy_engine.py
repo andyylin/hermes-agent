@@ -21,8 +21,12 @@ Order of a restart deploy:
    is interrupted.
 3. Stop the units, clear the marker (a same-epoch marker would park the fresh
    gateway in ``draining``), fast-forward, re-stamp, start.
-4. Health: units active, ``/health`` ok, each live gateway's ``code_sha`` is the
-   target. On failure, the same gate runs again and the previous SHA goes back.
+4. Health: required units active, ``/health`` ok, each live gateway's
+   ``code_sha`` is the target. A follower that ``systemctl is-enabled`` reports
+   as masked, masked-runtime, disabled, or not-found is not required and is
+   logged as skipped. On a required-unit, ``/health``, or ``code_sha`` failure,
+   the same gate runs again and the previous SHA goes back. If that reset does
+   not move the checkout, the outcome says so.
 """
 
 from __future__ import annotations
@@ -82,6 +86,9 @@ class Unit:
 
 
 DEFAULT_FOLLOWER_UNIT = "hermes-webui.service"
+# A follower left in the unit list (hermes-webui on this host is masked on
+# purpose) must not fail health or start a rollback. Gateway units stay required.
+NOT_REQUIRED_ENABLEMENT = frozenset({"masked", "masked-runtime", "disabled", "not-found"})
 
 
 @dataclass
@@ -279,12 +286,28 @@ class Host:
     def _systemctl_argv(self, action: str, unit: Unit) -> list[str]:
         if unit.scope == "user":
             return [SYSTEMCTL, "--user", action, unit.name]
-        if action == "is-active":
+        # Reads stay off sudo: sudoers only allows stop/start/restart.
+        if action in {"is-active", "is-enabled"}:
             return [SYSTEMCTL, action, unit.name]
         return ["sudo", "-n", SYSTEMCTL, action, unit.name]
 
     def systemctl(self, action: str, unit: Unit) -> bool:
         return self.run(self._systemctl_argv(action, unit), timeout=900).returncode == 0
+
+    def unit_enablement(self, unit: Unit) -> str:
+        """The ``systemctl is-enabled`` state (``masked``, ``disabled``, ``not-found``, ...)."""
+        done = self.run(self._systemctl_argv("is-enabled", unit), timeout=60)
+        line = ""
+        for raw in (done.stdout or "").splitlines():
+            text = raw.strip().lower()
+            if text:
+                line = text.split()[0]
+        if line:
+            return line
+        err = (done.stderr or "").lower()
+        if done.returncode != 0 and ("not-found" in err or "no such file" in err or "not found" in err):
+            return "not-found"
+        return "unknown"
 
     def unit_listed(self, unit: Unit) -> bool:
         if unit.scope == "user":
@@ -370,6 +393,7 @@ class Deployer:
         self.store = store
         self.wake = threading.Event()
         self._last_swap_error: Optional[BaseException] = None
+        self._skip_logged: set[str] = set()
 
     def request(self, sha: str) -> tuple[int, str]:
         """Queue *sha*; the newest request wins. Older, already-deployed and failed SHAs are refused."""
@@ -463,10 +487,28 @@ class Deployer:
         state = self.store.load()
         self.store.update(failed_shas=[*state.failed_shas, failed][-20:])
         drained = self._quiesce(python, target=None, strict=False) or []
-        if self._swap(previous, python, drained, reset=True) and self._healthy(python, previous):
+        moved = self._swap(previous, python, drained, reset=True)
+        head = self._head_sha()
+        # The swap stops units before git runs. A masked unit can make `stopped`
+        # false, so the checkout stays on the failed SHA. Say that, instead of
+        # claiming the previous SHA was restored.
+        if head != previous:
+            return Result(
+                "rollback_failed", failed,
+                f"deploy failed for {failed}; rollback did not move the checkout (HEAD {head or 'unknown'})",
+            )
+        if moved and self._healthy(python, previous):
             self.store.update(runtime_sha=previous)
             return Result("rolled_back", failed, f"deploy failed; {previous} restored")
-        return Result("rollback_failed", failed, f"deploy failed for {failed} and for restored {previous}")
+        if not moved:
+            return Result(
+                "rollback_failed", failed,
+                f"deploy failed for {failed}; checkout is at {previous} but the rollback swap did not finish",
+            )
+        return Result(
+            "rollback_failed", failed,
+            f"deploy failed for {failed}; checkout is at {previous} but health check failed",
+        )
 
     def _current_sha(self) -> str:
         return self.store.load().deployed_sha or self.host.git("rev-parse", "HEAD")
@@ -650,13 +692,34 @@ class Deployer:
         return False
 
     def _health_once(self, python: str, sha: str) -> bool:
-        if not all(self.host.systemctl("is-active", unit) for unit in self.config.units):
-            return False
+        for unit in self.required_units():
+            if not self.host.systemctl("is-active", unit):
+                log.info("health: required unit %s is not active", unit.name)
+                return False
         if not self.host.health(self.config.health_url):
             return False
         homes = self._probe_homes(python)
         live = [h for h in homes or [] if h.get("live")]
         return bool(live) and all(h.get("code_sha") == sha and h.get("state") in SERVING_STATES for h in live)
+
+    def _follower_names(self) -> set[str]:
+        return {unit.name for unit in self.resolved_follower_units()}
+
+    def _follower_enablement_skip(self, unit: Unit) -> Optional[str]:
+        """Enablement that makes a follower not required, else None."""
+        if unit.name not in self._follower_names():
+            return None
+        state = self.host.unit_enablement(unit)
+        if state not in NOT_REQUIRED_ENABLEMENT:
+            return None
+        if unit.name not in self._skip_logged:
+            log.info("skipping %s: not required, systemctl is-enabled reports %s", unit.name, state)
+            self._skip_logged.add(unit.name)
+        return state
+
+    def required_units(self) -> tuple[Unit, ...]:
+        """Configured units that must be active. Masked or disabled followers are omitted."""
+        return tuple(unit for unit in self.config.units if self._follower_enablement_skip(unit) is None)
 
     def _record_deployed(self, target: str, current: str, plan: Plan, *, restarted: bool, python: str) -> None:
         state = self.store.load()
@@ -698,6 +761,8 @@ class Deployer:
         if not followers:
             return results
         for unit in followers:
+            if self._follower_enablement_skip(unit):
+                continue
             if not self.host.restart_unit(unit):
                 log.error("follower restart failed for %s", unit.name)
                 results[unit.name] = "restart failed"
@@ -756,6 +821,28 @@ def live_tree_problems(host: Host, cfg: DeployConfig, deployed: Optional[str]) -
     if dirty:
         shown = ", ".join(dirty[:20]) + (" ..." if len(dirty) > 20 else "")
         problems.append(f"{len(dirty)} modified or untracked path(s): {shown}")
+    return problems
+
+
+def record_deployed_problems(deployer: Deployer, sha: str) -> list[str]:
+    """Why *sha* cannot be recorded as the SHA already running. Reads only."""
+    problems = []
+    head = deployer.host.git("rev-parse", "HEAD")
+    if head != sha:
+        problems.append(f"HEAD is {head}, not {sha}")
+    for unit in deployer.required_units():
+        if not deployer.host.systemctl("is-active", unit):
+            problems.append(f"required unit {unit.name} is not active")
+    homes = deployer._probe_homes(deployer._pm_python())
+    if homes is None:
+        return [*problems, "could not read gateway code_sha"]
+    live = [home for home in homes if home.get("live")]
+    if not live:
+        problems.append("no live gateway reports code_sha")
+    for home in live:
+        got = home.get("code_sha")
+        if got != sha:
+            problems.append(f"gateway in {home['home']} runs {got}, not {sha}")
     return problems
 
 
@@ -834,6 +921,8 @@ def remediate_stale_followers(deployer: Deployer) -> dict[str, str]:
     stale = stale_follower_units(deployer.host, state.deployed_sha, followers)
     results: dict[str, str] = {}
     for unit in stale:
+        if deployer._follower_enablement_skip(unit):
+            continue
         if not deployer.host.restart_unit(unit):
             log.error("drift: follower restart failed for %s", unit.name)
             results[unit.name] = "restart failed"

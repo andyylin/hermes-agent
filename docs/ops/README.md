@@ -85,16 +85,24 @@ gateway is idle.
    - **Follower units (noop/hot).** After the checkout moves and
      `state.json` is updated, the worker immediately `systemctl restart`s
      each configured follower and checks `is-active` (no idle gate; that
-     applies only to gateway restarts). A failed follower restart is logged
+     applies only to gateway restarts). A follower whose `is-enabled` state
+     is `masked`, `masked-runtime`, `disabled`, or `not-found` is skipped
+     instead of restarted. A failed follower restart is logged
      and recorded in `state.json` but does not roll back the checkout. The
      hermes-webui process imports `run_agent` in-process and records git HEAD
      at boot; it must restart whenever HEAD changes without a gateway restart.
-   - **Health, 120 s.** Every unit is `is-active`, `GET /health` returns
-     `status: ok`, and every live gateway reports `code_sha == target`.
-     Otherwise the deploy runs the idle gate again and resets to the previous
-     SHA, restarts, and re-checks. The same rollback runs for every other
-     non-zero exit after the checkout has moved, including exit 24. The
-     failed SHA is refused from then on.
+   - **Health, 120 s.** Required units (the configured gateway units) must be
+     `is-active`. A follower whose `systemctl is-enabled` state is `masked`,
+     `masked-runtime`, `disabled`, or `not-found` is not required: it is
+     logged as skipped and does not fail the check or trigger a rollback.
+     `GET /health` must return `status: ok`, and every live gateway must
+     report `code_sha == target`. A failure of a required unit, `/health`, or
+     `code_sha` runs the idle gate again and resets to the previous SHA.
+     The same check runs after that reset. If the reset did not move the
+     checkout, the recorded outcome says so and does not claim the previous
+     SHA was restored. The same rollback runs for every other non-zero exit
+     after the checkout has moved, including exit 24. The failed SHA is
+     refused from then on.
 5. **Self-update.** When a deploy changes the deployer's own files, the
    listener runs `self-test` from the new copy, then exits so systemd starts
    it. A changed `docs/ops/systemd/*.in` sets `reinstall_needed`. The drift
@@ -124,6 +132,22 @@ State lives in `~/.hermes/deploy/`: `config.json`, `hmac.key` (0600),
 `python3 ~/.hermes/hermes-agent/docs/ops/rpi5_deploy.py status --home ~/.hermes`
 or `journalctl -u hermes-deploy -f`. To retry a failed notify, re-run the
 workflow job.
+
+If a deploy recorded `rollback_failed` only because a masked or disabled
+follower was treated as required, and that SHA is already what `HEAD` and the
+gateways are running, record it without restarting or moving anything. Dry-run
+first; it prints the `state.json` change and writes nothing. The real command
+refuses unless `HEAD` is that SHA, the required units are active, and every
+live gateway's `code_sha` is that SHA. It then sets `deployed_sha` and
+`runtime_sha`, removes that SHA from `failed_shas`, and clears a `last_result`
+that names it:
+
+```bash
+python3 ~/.hermes/hermes-agent/docs/ops/rpi5_deploy.py record-deployed \
+  --home ~/.hermes --sha f3c46680a8afae1aaec85e8f5cdcee6dc0a247ea --dry-run
+python3 ~/.hermes/hermes-agent/docs/ops/rpi5_deploy.py record-deployed \
+  --home ~/.hermes --sha f3c46680a8afae1aaec85e8f5cdcee6dc0a247ea
+```
 
 ### One-time setup (Andy)
 

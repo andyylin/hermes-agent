@@ -67,6 +67,8 @@ class FakeHost(eng.Host):
         self.on_sleep: Optional[Callable[[FakeHost], None]] = None
         self.listed_units: set[str] = set()
         self.active_units: set[str] = {"hermes-gateway.service"}
+        self.enablement: dict[str, str] = {}
+        self.force_inactive: set[str] = set()
         self.unit_enter_monotonic: dict[str, float] = {"hermes-gateway.service": 0.0}
         self.restart_failures: set[str] = set()
         self.inactive_after_restart: set[str] = set()
@@ -123,10 +125,18 @@ class FakeHost(eng.Host):
             if unit.name in self.inactive_after_restart:
                 self.active_units.discard(unit.name)
         if action == "is-active":
+            if unit.name in self.force_inactive:
+                return False
+            if self.enablement.get(unit.name) in eng.NOT_REQUIRED_ENABLEMENT:
+                return False
             if self._is_gateway(unit):
                 return self.live
             return unit.name in self.active_units
         return True
+
+    def unit_enablement(self, unit):
+        self.events.append(("systemctl", "is-enabled", unit.name))
+        return self.enablement.get(unit.name, "enabled")
 
     def unit_listed(self, unit):
         return unit.name in self.listed_units
@@ -754,3 +764,175 @@ def test_record_dry_run_checks_but_changes_nothing(site):
     assert _backups(site) == []
     site.host.bad_health = {target}
     assert rd.cmd_record(site.config, sha=target, dry_run=True, host=site.host) == 1
+
+
+def _tracked_follower(site, enablement: str) -> None:
+    """Put hermes-webui in the unit list and report *enablement* from is-enabled."""
+    name = eng.DEFAULT_FOLLOWER_UNIT
+    if all(unit.name != name for unit in site.config.units):
+        site.config.units = (*site.config.units, eng.Unit(name))
+    site.host.listed_units.add(name)
+    site.host.enablement[name] = enablement
+    site.host.active_units.discard(name)
+
+
+def _gateway_stops(site) -> list[tuple]:
+    return [event for event in site.host.events
+            if event[:3] == ("systemctl", "stop", "hermes-gateway.service")]
+
+
+@pytest.mark.parametrize("enablement", ["masked", "masked-runtime", "disabled", "not-found"])
+def test_masked_or_disabled_follower_is_ignored_in_deploy_health(site, enablement):
+    _tracked_follower(site, enablement)
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "deployed"
+    assert site.head() == target
+    assert site.store.load().failed_shas == []
+    assert site.store.load().deployed_sha == target
+    assert len(_gateway_stops(site)) == 1
+    assert ("systemctl", "is-enabled", eng.DEFAULT_FOLLOWER_UNIT) in site.host.events
+
+
+@pytest.mark.parametrize("enablement", ["masked", "disabled"])
+def test_masked_or_disabled_follower_is_ignored_in_rollback_health(site, enablement):
+    _tracked_follower(site, enablement)
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    site.host.bad_health = {target}
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "rolled_back"
+    assert site.head() == site.base
+    assert "restored" in result.detail
+    assert target in site.store.load().failed_shas
+
+
+def test_required_unit_failure_still_fails_health_and_rolls_back(site):
+    _tracked_follower(site, "masked")
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    site.host.force_inactive.add("hermes-gateway.service")
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "rollback_failed"
+    assert site.head() == site.base
+    assert target in site.store.load().failed_shas
+    assert len(_gateway_stops(site)) == 2
+
+
+def test_rollback_that_does_not_move_the_checkout_does_not_claim_it_did(site):
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    site.host.bad_health = {target}
+    real = site.host.systemctl
+    stops = {"n": 0}
+
+    def systemctl(action, unit):
+        if action == "stop" and unit.name == "hermes-gateway.service":
+            stops["n"] += 1
+            if stops["n"] > 1:
+                site.host.events.append(("systemctl", action, unit.name))
+                return False
+        return real(action, unit)
+
+    site.host.systemctl = systemctl
+    result = _deploy(site, target)
+
+    assert result.outcome == "rollback_failed"
+    assert site.head() == target
+    assert "did not move" in result.detail
+    assert "restored" not in result.detail
+    state = site.store.load()
+    assert state.deployed_sha == site.base
+    assert state.runtime_sha == site.base
+    assert target in state.failed_shas
+
+
+def test_unit_enablement_reads_is_enabled_without_sudo(tmp_path):
+    config = eng.DeployConfig(checkout=tmp_path, home=tmp_path)
+    host = eng.Host(config)
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        stdout = "masked\n" if "--user" not in argv else ""
+        stderr = "" if stdout else "Failed to get unit file state for hermes-webui.service: No such file or directory"
+        return subprocess.CompletedProcess(argv, 1, stdout=stdout, stderr=stderr)
+
+    host.run = run
+    assert host.unit_enablement(eng.Unit("hermes-webui.service")) == "masked"
+    assert host.unit_enablement(eng.Unit("hermes-webui.service", "user")) == "not-found"
+    assert seen[0] == ["/usr/bin/systemctl", "is-enabled", "hermes-webui.service"]
+    assert seen[1] == ["/usr/bin/systemctl", "--user", "is-enabled", "hermes-webui.service"]
+    assert all("sudo" not in argv for argv in seen)
+
+
+def test_record_deployed_refuses_on_head_mismatch(site):
+    target = _hand_deploy(site)
+    _git(site.config.checkout, "reset", "-q", "--hard", site.base)
+    site.store.update(failed_shas=[target])
+    before = site.store.path.read_bytes()
+
+    assert rd.cmd_record_deployed(site.config, sha=target, host=site.host) == 1
+
+    assert site.store.path.read_bytes() == before
+    assert _backups(site) == []
+    assert site.head() == site.base
+
+
+def test_record_deployed_refuses_on_code_sha_mismatch(site):
+    target = _hand_deploy(site)
+    site.host.running_sha = site.base
+    site.store.update(failed_shas=[target], deployed_sha=site.base, runtime_sha=site.base)
+    before = site.store.path.read_bytes()
+
+    assert rd.cmd_record_deployed(site.config, sha=target, host=site.host) == 1
+
+    assert site.store.path.read_bytes() == before
+    assert _backups(site) == []
+    assert not any(event[1] in {"stop", "start", "restart"} for event in site.host.events)
+
+
+def test_record_deployed_dry_run_writes_nothing(site, capsys):
+    target = _hand_deploy(site)
+    other = "ab" * 20
+    site.store.update(
+        deployed_sha=site.base, runtime_sha=site.base, failed_shas=[target, other],
+        last_result={"outcome": "rollback_failed", "sha": target, "detail": "claimed restored"},
+    )
+    before = site.store.path.read_bytes()
+
+    assert rd.cmd_record_deployed(site.config, sha=target, dry_run=True, host=site.host) == 0
+
+    assert site.store.path.read_bytes() == before
+    assert _backups(site) == []
+    assert site.head() == target
+    out = capsys.readouterr().out
+    assert f"deployed_sha {site.base} -> {target}" in out
+    assert f"runtime_sha {site.base} -> {target}" in out
+    assert "failed_shas" in out and target in out and other in out
+    assert "last_result cleared" in out
+    assert not any(event[1] in {"stop", "start", "restart"} for event in site.host.events)
+
+
+def test_record_deployed_clears_failed_shas_and_records_the_running_sha(site):
+    target = _hand_deploy(site)
+    other = "ab" * 20
+    site.store.update(
+        deployed_sha=site.base, runtime_sha=site.base, reinstall_needed=False,
+        failed_shas=[target, other],
+        last_result={"outcome": "rollback_failed", "sha": target, "detail": "claimed restored"},
+    )
+    assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 1
+
+    assert rd.cmd_record_deployed(site.config, sha=target, host=site.host) == 0
+
+    state = site.store.load()
+    assert (state.deployed_sha, state.runtime_sha) == (target, target)
+    assert state.failed_shas == [other]
+    assert state.last_result == {}
+    assert site.head() == target
+    assert not any(event[1] in {"stop", "start", "restart"} for event in site.host.events)
+    assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 0

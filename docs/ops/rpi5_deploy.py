@@ -16,6 +16,7 @@ Usage (the installer renders these into systemd units):
   rpi5_deploy.py status --home H                 # state.json summary
   rpi5_deploy.py reconcile --home H              # record runtime_sha when live matches deployed
   rpi5_deploy.py record --home H --sha SHA [--dry-run]   # record a hand-deployed SHA once live and healthy
+  rpi5_deploy.py record-deployed --home H --sha SHA [--dry-run]  # record a SHA that is already running
   rpi5_deploy.py notify --url U --sha S --repository R --ref REF   # CI; key in RPI5_DEPLOY_HMAC_KEY
   rpi5_deploy.py init --home H --checkout C      # deploy dir, key, config, state (never overwrites)
   rpi5_deploy.py render-install --home H --checkout C --user U --uid N --out DIR
@@ -52,7 +53,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rpi5_deploy_engine import (
     DeployConfig, DeployError, Deployer, Host, StateStore, deploy_lock, live_tree_problems,
-    reconcile_runtime_sha, remediate_stale_followers, result_problems, runtime_problems,
+    reconcile_runtime_sha, record_deployed_problems, remediate_stale_followers, result_problems,
+    runtime_problems,
 )
 
 log = logging.getLogger("rpi5-deploy")
@@ -403,6 +405,61 @@ def backup_state(store: StateStore) -> Path:
     return backup
 
 
+def record_deployed_plan(state, sha: str) -> tuple[dict, str]:
+    """The state.json fields a successful record-deployed would write, and the dry-run text."""
+    failed = [item for item in state.failed_shas if item != sha]
+    last = state.last_result or {}
+    clear_last = not last or last.get("sha") in (None, sha)
+    fields = {
+        "deployed_sha": sha,
+        "runtime_sha": sha,
+        "failed_shas": failed,
+        "last_result": {} if clear_last else last,
+    }
+    lines = [
+        f"dry-run: deployed_sha {state.deployed_sha} -> {sha}",
+        f"dry-run: runtime_sha {state.runtime_sha} -> {sha}",
+        f"dry-run: failed_shas {state.failed_shas} -> {failed}",
+    ]
+    if clear_last and last:
+        lines.append("dry-run: last_result cleared")
+    return fields, "\n".join(lines)
+
+
+def cmd_record_deployed(config: DeployConfig, *, sha: str, dry_run: bool = False,
+                        host: Optional[Host] = None) -> int:
+    """Record *sha* as deployed and running. Reads the checkout and probes; changes nothing else."""
+    if not _SHA.match(sha):
+        print(f"record-deployed: {sha!r} is not a 40-hex sha", file=sys.stderr)
+        return 2
+    store = StateStore(config.deploy_dir)
+    if not store.path.is_file():
+        print(f"record-deployed: {store.path} does not exist; run init", file=sys.stderr)
+        return 2
+    with deploy_lock(config.deploy_dir, wait=False) as acquired:
+        state = store.load()
+        if not acquired or state.phase != "idle" or state.pending_sha:
+            print(
+                f"record-deployed: refused, deploy in flight (phase={state.phase}, pending_sha={state.pending_sha})",
+                file=sys.stderr,
+            )
+            return 2
+        problems = record_deployed_problems(Deployer(config, host or Host(config), store), sha)
+        for problem in problems:
+            print(f"record-deployed: {problem}", file=sys.stderr)
+        if problems:
+            return 1
+        fields, plan = record_deployed_plan(state, sha)
+        if dry_run:
+            print(plan)
+            return 0
+        backup = backup_state(store)
+        store.update(**fields)
+    print(f"backed up {backup}")
+    print(f"recorded deployed_sha and runtime_sha {sha}")
+    return 0
+
+
 def cmd_record(config: DeployConfig, *, sha: str, dry_run: bool = False, host: Optional[Host] = None) -> int:
     """Record a hand-deployed *sha* as ``deployed_sha`` and ``runtime_sha`` once it is live and healthy."""
     if not _SHA.match(sha):
@@ -443,13 +500,14 @@ def cmd_self_test(config: DeployConfig) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("serve", "drift", "status", "reconcile", "record", "init", "render-install", "self-test"):
+    for name in ("serve", "drift", "status", "reconcile", "record", "record-deployed",
+                 "init", "render-install", "self-test"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--home", required=True, type=Path, help="default Hermes home on the host")
         cmd.add_argument("--checkout", type=Path, help="live checkout (default: config.json, then <home>/hermes-agent)")
         if name == "drift":
             cmd.add_argument("--fetch", action="store_true", help="also alert when origin is ahead")
-        if name == "record":
+        if name in {"record", "record-deployed"}:
             cmd.add_argument("--sha", required=True, help="40-hex SHA the live checkout is on")
             cmd.add_argument("--dry-run", action="store_true", help="run the checks; change nothing")
         if name == "render-install":
@@ -479,6 +537,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "status": lambda: cmd_status(config),
             "reconcile": lambda: cmd_reconcile(config),
             "record": lambda: cmd_record(config, sha=args.sha, dry_run=args.dry_run),
+            "record-deployed": lambda: cmd_record_deployed(config, sha=args.sha, dry_run=args.dry_run),
             "init": lambda: cmd_init(config),
             "render-install": lambda: cmd_render_install(config, user=args.user, uid=args.uid, out=args.out),
             "self-test": lambda: cmd_self_test(config),
