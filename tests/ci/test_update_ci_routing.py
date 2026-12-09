@@ -895,14 +895,17 @@ def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release()
         event_name="pull_request", repository=upstream,
     )
     assert _reached(pr_arm64, "tests-os", "os-tests-win-arm64") is not None
+    assert _reached(pr_arm64, "tests-os", "os-tests-macos") is not None
 
-    # windows-latest-16-core-arm is not a free runner. A fork must not queue the job.
+    # windows-latest-16-core-arm is not a free runner, and macos-latest was
+    # cancelled without a runner. A fork must not queue either job.
     fork = _run_workflow(
         ".github/workflows/ci.yaml", inputs={},
         detect=_detect_outputs(cc.classify(["pm/packages.py"]), "pull_request"),
         event_name="pull_request", repository="andyylin/hermes-agent",
     )
     assert _reached(fork, "tests-os", "os-tests-win-arm64") is None
+    assert _reached(fork, "tests-os", "os-tests-macos") is None
 
     push_main = _run_workflow(
         ".github/workflows/ci.yaml", inputs={},
