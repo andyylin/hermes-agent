@@ -1,4 +1,4 @@
-"""Compatibility module for outside plugins that still import ``hermes_state``; removed in v0.27.0.
+"""Compatibility module for outside plugins that still import ``hermes_state``; removed in v2.0.0.
 
 Session storage sits behind the storage interface (``persistence`` and ``persistence_assembly``). This module forwards
 the names the plugin guide lists under "``hermes_state`` deprecated: use the storage interface" to that interface and
@@ -25,7 +25,10 @@ if _typing.TYPE_CHECKING:
     from pathlib import Path
     from typing import Any, Optional
 
-_REMOVAL_RELEASE = "v0.27.0"
+# 1.0.0 shipped with this stand-in still installed (the old v0.27.0 gate is
+# behind that version jump). Removing it is a plugin-API break, so the gate
+# moves to the next major rather than deleting the module under a CI fix.
+_REMOVAL_RELEASE = "v2.0.0"
 _MIGRATION_GUIDE = (
     "https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#hermes_state-deprecated-use-the-storage-interface"
 )

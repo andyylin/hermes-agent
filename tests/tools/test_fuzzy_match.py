@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.fixtures.linear_time import assert_linear
 from tools.fuzzy_match import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
 
 
@@ -776,17 +777,18 @@ class TestContextAwareCorrectness:
 
     def test_no_match_on_large_file_is_fast(self):
         """The anchor pre-filter keeps a no-match scan from being O(file×pattern)."""
-        import time
         from tools.fuzzy_match import _strategy_context_aware
 
-        big = "\n".join(f"line {i} content here" for i in range(10000))
-        patt = "\n".join(f"nomatch xyzzy {i}" for i in range(40))
-        start = time.perf_counter()
-        matches = _strategy_context_aware(big, patt)
-        elapsed = time.perf_counter() - start
-        assert matches == []
-        # Was ~5.5s before anchoring; generous ceiling to avoid CI flake.
-        assert elapsed < 2.0, f"context_aware no-match took {elapsed:.2f}s"
+        def build(n):
+            # Pattern length scales with the file so a file×pattern scan is quadratic.
+            big = "\n".join(f"line {i} content here" for i in range(n))
+            patt = "\n".join(f"nomatch xyzzy {i}" for i in range(max(1, n // 250)))
+            return big, patt
+
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert assert_linear(
+            lambda pair: _strategy_context_aware(pair[0], pair[1]), build, 10000,
+        ) == []
 
 
 

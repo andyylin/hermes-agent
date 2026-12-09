@@ -14,8 +14,8 @@ from tools.terminal_tool_background import _register_completion_watcher
 def _proc_session():
     return SimpleNamespace(
         id="proc_active", watcher_platform="telegram", watcher_chat_id="123",
-        watcher_user_id="u", watcher_user_name="Ada", watcher_thread_id="",
-        watcher_message_id="", parent_session_id="",
+        watcher_chat_type="private", watcher_user_id="u", watcher_user_name="Ada",
+        watcher_thread_id="", watcher_message_id="", parent_session_id="",
     )
 
 
@@ -33,6 +33,7 @@ def test_live_gateway_arms_watcher_at_registration(monkeypatch):
 
     assert [w["session_id"] for w in armed] == ["proc_active"]
     assert armed[0]["notify_on_complete"] is True and armed[0]["chat_id"] == "123"
+    assert armed[0]["chat_type"] == "private"
     assert registry.pending_watchers == []
 
 

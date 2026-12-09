@@ -429,7 +429,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted)
+    typing_refresh_wanted, own_line_tag_spans as _own_line_tag_spans)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
@@ -3200,7 +3200,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if not spans:
             return False
         first_end = spans[0][1]
-        tail = content[first_end:]
+        tail = cleaned[first_end:]  # spans are into cleaned; a leading voice directive makes content longer
         rel_spans = [(start - first_end, end - first_end) for start, end in spans if start >= first_end]
         tail = BasePlatformAdapter._strip_global_media_directives(_delete_spans(tail, rel_spans))
         return bool(tail.strip())
@@ -3258,7 +3258,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if media or dropped_nul:
             spans = _deliverable_tag_spans(cleaned)
             if spans:
-                cleaned = re.sub(r'\n{3,}', '\n\n', _delete_spans(cleaned, spans)).strip()
+                cleaned = re.sub(r'\n{3,}', '\n\n', _delete_spans(cleaned, _own_line_tag_spans(cleaned, spans))).strip()
         return media, cleaned
 
     @staticmethod

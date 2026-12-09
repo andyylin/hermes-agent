@@ -2,11 +2,11 @@
 file-tool shell-rc gate with its own approval key (#85321)."""
 
 import json
-import time
 
 import pytest
 
 from approval.gate import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 
 _SENSITIVE_WRITES = (
     "echo k >> {home}/.ssh/authorized_keys",
@@ -135,9 +135,12 @@ class TestCreateAndLinkIntoSensitivePaths:
 
     def test_trailing_redirect_scan_is_linear(self):
         # A `(\s*[<>]\S+)*` redirect tail backtracks polynomially on `>a>a>…` (n=24: seconds).
-        start = time.monotonic()
-        detect_dangerous_command("ln -s x ~/.bashrc >" + "a>" * 24 + "a q")
-        assert time.monotonic() - start < 1.0
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert_linear(
+            detect_dangerous_command,
+            lambda n: "ln -s x ~/.bashrc >" + "a>" * n + "a q",
+            24,
+        )
 
 
 class TestQuotedHomePrefixHardline:
@@ -203,19 +206,18 @@ class TestQuotedHomePrefixHardline:
         monkeypatch.setenv("HOME", "/root")
         assert detect_hardline_command(command) == (False, None), command
 
-    @pytest.mark.parametrize("command", [
-        "rm -rf \"$HOME\"" + "'/'" * 1300 + "x",
-        "rm -rf \"/\"" + "'./" * 1300 + "x",
-        "rm -rf \"/root\"" + "\"/." * 1300 + "x",
+    @pytest.mark.parametrize("build, n", [
+        (lambda n: "rm -rf \"$HOME\"" + "'/'" * n + "x", 1300),
+        (lambda n: "rm -rf \"/\"" + "'./" * n + "x", 1300),
+        (lambda n: "rm -rf \"/root\"" + "\"/." * n + "x", 1300),
         # `"'"` survives normalization as a quote run; the `; true` keeps it under the parser limit.
-        "rm -rf \"/\"etc" + "\"'\"" * 12000 + "x; true",
+        (lambda n: "rm -rf \"/\"etc" + "\"'\"" * n + "x; true", 12000),
     ])
-    def test_quoted_collapse_tail_scans_in_linear_time(self, command):
+    def test_quoted_collapse_tail_scans_in_linear_time(self, build, n):
         from approval.gate import detect_hardline_command
 
-        start = time.monotonic()
-        assert detect_hardline_command(command) == (False, None)
-        assert time.monotonic() - start < 2.0, command[:30]
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert assert_linear(detect_hardline_command, build, n) == (False, None)
 
 
 class TestFileToolShellRcGate:

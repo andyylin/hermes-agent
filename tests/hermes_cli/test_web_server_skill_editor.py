@@ -16,7 +16,7 @@ import pytest
 
 SKILL_MD = """---
 name: {name}
-description: a test skill
+description: A test skill. Not for unrelated tasks.
 ---
 
 # {name}

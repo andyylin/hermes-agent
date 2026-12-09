@@ -5,11 +5,10 @@ non-reusable ``file_read`` + ``secret_file`` sentinel, and the look-alike identi
 samples next to it stay byte-identical.
 """
 
-import time
-
 import pytest
 
 from agent.redact import redact_for_egress, redact_sensitive_text, redact_terminal_output
+from tests.fixtures.linear_time import assert_linear
 
 V = "q7Zr4Lm9Xc2Vb5Nw8Kd3Hf6J"
 SK = "sk-" + "q7Zr4Lm9Xc2Vb5Nw8Kd3Hf6Jt1Pa0Sg7Ye4Uo2"
@@ -107,10 +106,12 @@ class TestDatabaseClientCredentials:
     def test_repeated_keys_after_template_value_stay_linear(self, head, key):
         # Each key's ``${'…}`` value runs to end of line and is skipped as a template; a later key
         # must not rescan that tail, or the line costs O(n^2).
-        line = head + ("${'" + key) * 6000 + "}"
-        t0 = time.perf_counter()
-        redact_terminal_output(line, force=True)
-        assert time.perf_counter() - t0 < 2.0
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert_linear(
+            lambda line: redact_terminal_output(line, force=True),
+            lambda n: head + ("${'" + key) * n + "}",
+            6000,
+        )
 
     @pytest.mark.parametrize("line", [
         "Server=db;User Id=sa;" + "Pass" + "word=${a'" + "Pass" + "word=s3cretpw}",

@@ -228,7 +228,10 @@ def escape_literal_hash_prefixes(text: str) -> str:
 # Rich-message regions whose internal newlines must stay bare (Telegram renders them natively):
 # fenced code blocks OR GFM pipe-table blocks (header row, delimiter row, data rows).
 _RICH_PROTECTED_REGION_RE = re.compile(
-    r'(?:```[^\n]*\n[\s\S]*?```)'                       # fenced code block
+    # Fence opener is the first ``` on its line, committed in one pass. An unanchored
+    # ```[^\n]*\n tried every tick of a long run and scanned to end-of-line each time
+    # (quadratic: 8x a 32 KB draft took ~64x the CPU).
+    r'(?:^(?>[^\n]*?```)[^\n]*\n[\s\S]*?```)'
     r'|(?:^[^\n]*\|[^\n]*\n'                            # table header row (has a pipe)
     r'[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*'  # delimiter
     r'(?:\n[^\n]*\|[^\n]*)*)',                          # data rows (newline-led, trailing \n left for prose)

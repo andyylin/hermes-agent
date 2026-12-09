@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 SK = (
-    "---\nname: {n}\ndescription: Use when probing batch ops. Behavior.\n---\n"
+    "---\nname: {n}\ndescription: Probe skill. Not for unrelated tasks.\n---\n"
     "# Probe\nStep 1.\n"
 )
 

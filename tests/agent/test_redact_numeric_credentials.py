@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-import time
 
 from agent.redact import (
     clear_vault_redaction_values,
@@ -12,6 +11,7 @@ from agent.redact import (
     register_vault_redaction_value,
 )
 from agent.redact_structured import redact_structured
+from tests.fixtures.linear_time import assert_linear
 
 SECRET = 918273645546372819
 
@@ -60,9 +60,12 @@ def test_key_with_literal_backslash_before_escaped_quote_is_masked():
 
 def test_long_backslash_run_redacts_in_linear_time():
     # Untrusted tool output: a match starting inside a backslash run rescanned the run (quadratic).
-    start = time.perf_counter()
-    redact_sensitive_text("\\" * 1_000_000 + ":", force=True)
-    assert time.perf_counter() - start < 2.0
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(
+        lambda text: redact_sensitive_text(text, force=True),
+        lambda n: "\\" * n + ":",
+        1_000_000,
+    )
 
 
 def test_terminal_diagnostic_lines_mask_numeric_credentials_but_source_lines_stay():

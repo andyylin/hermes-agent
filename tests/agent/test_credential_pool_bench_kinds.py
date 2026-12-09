@@ -114,10 +114,28 @@ def _bench(pool, error, token):
     return next(e for e in pool.entries() if e.runtime_api_key == token)
 
 
+def _fresh_reset(body, now, seconds):
+    """Rebuild import-time reset stamps from ``now``. A slow collection otherwise
+    ages an ISO or epoch-ms past the 15s bench tolerance."""
+    message = (body.get("error") or {}).get("message") or ""
+    headers = ((body.get("error") or {}).get("metadata") or {}).get("headers") or {}
+    if "resets at " not in message and "X-RateLimit-Reset" not in headers:
+        return body
+    body = json.loads(json.dumps(body))
+    if "resets at " in message:
+        stamp = datetime.fromtimestamp(now + seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        body["error"]["message"] = f"Usage limit reached. Your limit resets at {stamp}"
+    reset = ((body.get("error") or {}).get("metadata") or {}).get("headers") or {}
+    if "X-RateLimit-Reset" in reset:
+        reset["X-RateLimit-Reset"] = str(int((now + seconds) * 1000))
+    return body
+
+
 @pytest.mark.parametrize(("label", "kind", "status", "body", "headers", "seconds"), _PAYLOADS, ids=[p[0] for p in _PAYLOADS])
 def test_real_payload_gets_its_kind_and_bench(tmp_path, monkeypatch, label, kind, status, body, headers, seconds):
     pool = _pool(tmp_path, monkeypatch)
     now = time.time()
+    body = _fresh_reset(body, now, seconds)
     benched = _bench(pool, _ProviderError(status, body, headers), "sk-or-test-key-0000")
 
     assert benched.last_status == "exhausted", label

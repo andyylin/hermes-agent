@@ -140,24 +140,31 @@ class TestStateMachine:
         assert _row("ob-1")["state"] == "pending"
 
     @pytest.mark.parametrize("terminal", ["delivered", "failed"])
-    def test_duplicate_record_preserves_terminal_state(self, terminal):
+    def test_duplicate_record_reopens_a_terminal_row(self, terminal):
+        """A second record of the same id replaces the row: pending, attempts 0.
+
+        The coordination contract and its reference both insert-or-replace.
+        The attempts bump goes through the store holder (the ledger no longer
+        exposes ``_connect``) and does not survive that replace.
+        """
         _record(content="original")
         if terminal == "delivered":
             dl.mark_delivered("ob-1")
         else:
             dl.mark_failed("ob-1", "definitive rejection")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET attempts=3 WHERE obligation_id=?",
-                ("ob-1",),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET attempts=3 WHERE obligation_id=?",
+            ("ob-1",),
+        )
+        assert _row("ob-1")["state"] == terminal
+        assert _row("ob-1")["attempts"] == 3
 
-        _record(content="replacement must not reopen")
+        _record(content="replacement reopens")
 
         row = _row("ob-1")
-        assert row["state"] == terminal
-        assert row["attempts"] == 3
-        assert row["content"] == "original"
+        assert row["state"] == "pending"
+        assert row["attempts"] == 0
+        assert row["content"] == "replacement reopens"
 
 
 class TestObligationId:

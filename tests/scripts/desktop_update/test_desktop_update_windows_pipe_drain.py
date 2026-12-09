@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,57 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 WINDOWS_PS1 = REPO_ROOT / "scripts" / "desktop-update" / "windows.ps1"
+_VERDICT_MARK = "PIPE-DRAIN SELF-TEST:"
+_FLOOD_RUN = "x" * 64
+
+
+def _is_flood_line(line: str) -> bool:
+    """The flood arm's payload: a long run of x, optionally behind a hand-off log prefix."""
+    payload = line.strip()
+    marker = "| "
+    if marker in payload:
+        payload = payload.split(marker, 1)[1].strip()
+    return len(payload) >= len(_FLOOD_RUN) and payload.strip("x") == ""
+
+
+def _assertion_line(line: str) -> str | None:
+    """Keep a diagnostic line. Drop flood payloads so they cannot enter a comparison."""
+    if _is_flood_line(line):
+        return None
+    stripped = line.strip()
+    if not stripped:
+        return None
+    if _VERDICT_MARK not in stripped and len(stripped) > 500:
+        return None
+    if _FLOOD_RUN in stripped:
+        stripped = stripped.split(_FLOOD_RUN, 1)[0].rstrip("x").rstrip()
+    return stripped or None
+
+
+def _drain_self_test_pipe(stream, log_path: Path, kept: list[str]) -> None:
+    """Read a pipe to disk so a full flood cannot block the child or become the failure text."""
+    with log_path.open("w", encoding="utf-8", errors="replace") as handle:
+        for line in stream:
+            handle.write(line)
+            kept_line = _assertion_line(line)
+            if kept_line is not None:
+                kept.append(kept_line)
+
+
+def test_flood_payload_is_drained_out_of_the_assertion() -> None:
+    """A full pipe of x's is not the text the self-test verdict is compared against."""
+    flood = "x" * 131071
+    assert _assertion_line(flood) is None
+    assert _assertion_line(f"2026-01-01T00:00:00Z pipeflood| {flood}") is None
+    verdict = (
+        "PIPE-DRAIN SELF-TEST: PASS leak: elapsed=1s | flood: 8192KB in 0.2s "
+        "bytes=8388608 code=5"
+    )
+    assert _assertion_line(verdict) == verdict
+    embedded = _assertion_line(f"PIPE-DRAIN SELF-TEST: FAIL {flood}")
+    assert embedded is not None
+    assert embedded.startswith("PIPE-DRAIN SELF-TEST: FAIL")
+    assert _FLOOD_RUN not in embedded
 
 
 @pytest.mark.platforms("windows")
@@ -115,7 +167,7 @@ def test_update_step_survives_pipe_leak_flood_and_live_child_stall(
         "HERMES_SELFTEST_HOLD_SECONDS": "45",
     }
 
-    result = subprocess.run(
+    proc = subprocess.Popen(
         [
             str(powershell),
             "-NoProfile",
@@ -125,20 +177,53 @@ def test_update_step_survives_pipe_leak_flood_and_live_child_stall(
             str(WINDOWS_PS1),
             "-SelfTestPipeDrain",
         ],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        # Comfortably past both arms' worst cases (the 45s hold, and a metered
-        # flood) so a regression fails with the fixture's own diagnosis instead
-        # of an opaque timeout.
-        timeout=300,
+        errors="replace",
         env=env,
         cwd=str(REPO_ROOT),
-        check=False,
     )
+    stdout_kept: list[str] = []
+    stderr_kept: list[str] = []
+    readers = (
+        threading.Thread(
+            target=_drain_self_test_pipe,
+            args=(proc.stdout, tmp_path / "pipe-drain.stdout.log", stdout_kept),
+        ),
+        threading.Thread(
+            target=_drain_self_test_pipe,
+            args=(proc.stderr, tmp_path / "pipe-drain.stderr.log", stderr_kept),
+        ),
+    )
+    for reader in readers:
+        reader.start()
+    # Comfortably past both arms' worst cases (the 45s hold, and a metered
+    # flood) so a regression fails with the fixture's own diagnosis instead
+    # of an opaque timeout. The pipes are drained on the side so a full flood
+    # cannot stall the child or land in the assertion below.
+    timed_out = False
+    try:
+        returncode = proc.wait(timeout=300)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        returncode = proc.returncode if proc.returncode is not None else 124
+    finally:
+        for reader in readers:
+            reader.join(timeout=30)
 
-    # Keep the real flood output on disk instead of flooding the CI log on failure.
-    (tmp_path / "pipe-drain.stdout.log").write_text(result.stdout, encoding="utf-8")
-    (tmp_path / "pipe-drain.stderr.log").write_text(result.stderr, encoding="utf-8")
-    diagnosis = result.stdout[-6000:] + result.stderr[-6000:]
-    if "PIPE-DRAIN SELF-TEST: PASS" not in result.stdout or result.returncode != 0:
-        pytest.fail(diagnosis, pytrace=False)
+    verdicts = [line for line in (*stdout_kept, *stderr_kept) if _VERDICT_MARK in line]
+    verdict = verdicts[-1] if verdicts else ""
+    # The compared text is the verdict line, never the flood payload. A full
+    # pipe of x's must not fail this check by being embedded in it, and must
+    # not be the failure message either. The step survived only when the
+    # self-test says PASS and the process exits 0.
+    if timed_out or returncode != 0 or not verdict.startswith(f"{_VERDICT_MARK} PASS"):
+        shown = [*(stdout_kept[-20:]), *(stderr_kept[-20:])]
+        detail = "\n".join(shown) if shown else "self-test produced no verdict line (flood payload omitted)"
+        pytest.fail(f"exit {returncode}\n{detail}", pytrace=False)

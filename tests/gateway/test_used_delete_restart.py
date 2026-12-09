@@ -72,7 +72,7 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
 
     def delete(desc, sid):
         path = '/api/sessions/' + sid
-        with httpx.Client(base_url=desc['api_origin'], trust_env=False) as client:
+        with httpx.Client(base_url=desc['api_origin'], trust_env=False, timeout=30.0) as client:
             snapshot = client.get(path + '/mutation-snapshot', headers=native_headers(ticket(home, desc)))
             assert snapshot.status_code == 200, snapshot.text
             snap = snapshot.json()
@@ -94,7 +94,7 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
             sid = created['result']['session_id']
             await rpc(ws, 'prompt.submit', session_id=sid, input_id='busy-once', text='BLOCK_STARTED')
             assert await asyncio.to_thread(peer.blocked.wait, 20)
-            async with httpx.AsyncClient(base_url=desc['api_origin'], trust_env=False) as client:
+            async with httpx.AsyncClient(base_url=desc['api_origin'], trust_env=False, timeout=30.0) as client:
                 snap = (await client.get(f'/api/sessions/{sid}/mutation-snapshot', headers=native_headers(ticket(home, desc)))).json()
                 refused = await client.delete('/api/sessions/' + sid, headers=native_headers(ticket(home, desc)),
                                               params=dict(request_id='delete-busy', expected_revision=snap['runtime_revision'],
@@ -113,7 +113,7 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
             delete(desc, 'used-api'); delete(desc, native_sid)
             before = len(peer.requests)
         with daemon(root, home, env, barrier=False) as (_proc, desc):
-            with httpx.Client(base_url=desc['api_origin'], trust_env=False) as client:
+            with httpx.Client(base_url=desc['api_origin'], trust_env=False, timeout=30.0) as client:
                 for sid, (params, receipt) in receipts.items():
                     path = '/api/sessions/' + sid
                     retry = client.delete(path, params=params, headers=native_headers(ticket(home, desc)))

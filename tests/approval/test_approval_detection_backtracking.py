@@ -23,14 +23,12 @@ def _run_bounded(code: str, timeout: float = 20) -> None:
 def test_dotted_env_tail_is_not_exponential():
     # `(?:\.[^/\s"'`]+)*` let every split of `.x.x.x...` be tried before proving a non-match:
     # ~2x per repetition, 72 chars (32 reps) took minutes. One optional piece is linear.
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
     _run_bounded('''
-import time
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import detect_dangerous_command
 detect_dangerous_command("ls")
-for reps in (28, 64, 512):
-    started = time.perf_counter()
-    detect_dangerous_command("cat .env" + ".x" * reps)
-    assert time.perf_counter() - started < 3.0, reps
+assert_linear(detect_dangerous_command, lambda n: "cat .env" + ".x" * n, 512)
 ''')
 
 
@@ -64,31 +62,38 @@ def test_optional_tail_matches_exactly_what_the_star_tail_matched(seed):
 
 
 def test_deep_command_substitution_fails_closed_quickly():
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
     _run_bounded('''
-import time
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import detect_dangerous_command, _PARSER_LIMIT_DESCRIPTION
-for depth in (33, 240, 2000):
-    command = "echo " + "$(" * depth + "x" + ")" * depth
-    started = time.perf_counter()
-    assert detect_dangerous_command(command)[1] == _PARSER_LIMIT_DESCRIPTION, depth
-    assert time.perf_counter() - started < 3.0, depth
+detect_dangerous_command("ls")
+assert assert_linear(
+    lambda command: detect_dangerous_command(command)[1],
+    lambda n: "echo " + "$(" * n + "x" + ")" * n,
+    2000,
+) == _PARSER_LIMIT_DESCRIPTION
 ''')
 
 
 def test_deep_substitution_hidden_from_a_naive_count_fails_closed_quickly():
     # A quoted `)` does not close a level (the parser skips it), and NFKC folds fullwidth `$（`
     # into `$(` after the raw text was counted; both reached the cubic path at depth 120 (~5 s).
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
     _run_bounded('''
-import time
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import detect_dangerous_command, _PARSER_LIMIT_DESCRIPTION
-for command in (
-    "echo " + "$(printf ')'; " * 120 + "true" + ")" * 120,
-    "echo " + '$(printf ")"; ' * 120 + "true" + ")" * 120,
-    "echo " + "$\\uff08" * 120 + "x" + "\\uff09" * 120,
-):
-    started = time.perf_counter()
-    assert detect_dangerous_command(command)[1] == _PARSER_LIMIT_DESCRIPTION, command[:40]
-    assert time.perf_counter() - started < 3.0, command[:40]
+
+def scan(command):
+    return detect_dangerous_command(command)[1]
+
+builders = [
+    lambda n: "echo " + "$(printf ')'; " * n + "true" + ")" * n,
+    lambda n: "echo " + '$(printf ")"; ' * n + "true" + ")" * n,
+    lambda n: "echo " + "$\\uff08" * n + "x" + "\\uff09" * n,
+]
+detect_dangerous_command("ls")
+for build in builders:
+    assert assert_linear(scan, build, 120) == _PARSER_LIMIT_DESCRIPTION, build(120)[:40]
 ''')
 
 
@@ -125,19 +130,42 @@ def test_nesting_minted_by_the_escape_strip_finishes_quickly():
     # cannot tell this from an ordinary `\\"` line; the scan budget stops it, and what the scan could
     # not read is an approval prompt. A line continuation (`$\\<newline>(`) and a fullwidth `$（`
     # are real nesting to bash, and refuse.
-    budget = ["echo " + "\\$\\(" * 120 + "x" + ")" * 120, "echo " + '$(printf \\")\\"; ' * 120 + "true" + ")" * 120]
-    nested = ["echo " + "$\\\n(" * 120 + "x" + ")" * 120, "echo " + "`\") \\')$\uff08" * 40 + "x" + ")" * 40]
-    _run_bounded(f'''
-import time
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    # Units are built with chr() so the child source does not depend on escape decoding.
+    # The smaller input must sit on the same fail-closed path as the large one: below the
+    # budget the scan returns a different verdict, and comparing those times is not the
+    # contract. Depth 120..800 is the stripped form's scan-budget window, so scale 4
+    # (120 vs 480) stays inside it. The subprocess timeout only fences a hang.
+    _run_bounded('''
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import (
     _PARSER_LIMIT_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION, detect_dangerous_command, detect_hardline_command)
-for command, verdict, finding in [(c, (False, None), _SCAN_INCOMPLETE_DESCRIPTION) for c in {budget!r}] + [
-        (c, (True, _PARSER_LIMIT_DESCRIPTION), _PARSER_LIMIT_DESCRIPTION) for c in {nested!r}]:
-    started = time.perf_counter()
-    assert detect_hardline_command(command) == verdict, command[:40]
-    assert detect_dangerous_command(command)[1] == finding, command[:40]
-    assert time.perf_counter() - started < 8.0, command[:40]
-''')
+
+bs = chr(92)
+
+def scan(command):
+    return detect_hardline_command(command), detect_dangerous_command(command)[1]
+
+def budget_stripped(n):
+    return "echo " + (bs + "$" + bs + "(") * n + "x" + ")" * n
+
+def budget_printf(n):
+    unit = "$(printf " + bs + '")' + bs + '"; '
+    return "echo " + unit * n + "true" + ")" * n
+
+def nested_continuation(n):
+    return "echo " + ("$" + bs + chr(10) + "(") * n + "x" + ")" * n
+
+def nested_fullwidth(n):
+    unit = "`" + '"' + ")" + " " + bs + "'" + ")" + "$" + chr(0xFF08)
+    return "echo " + unit * n + "x" + ")" * n
+
+detect_dangerous_command("ls")
+assert assert_linear(scan, budget_stripped, 480, scale=4) == ((False, None), _SCAN_INCOMPLETE_DESCRIPTION)
+assert assert_linear(scan, budget_printf, 256) == ((False, None), _SCAN_INCOMPLETE_DESCRIPTION)
+assert assert_linear(scan, nested_continuation, 320) == ((True, _PARSER_LIMIT_DESCRIPTION), _PARSER_LIMIT_DESCRIPTION)
+assert assert_linear(scan, nested_fullwidth, 320) == ((True, _PARSER_LIMIT_DESCRIPTION), _PARSER_LIMIT_DESCRIPTION)
+''', timeout=120)
 
 
 def test_shallow_and_sequential_substitutions_are_still_scanned():
@@ -157,19 +185,25 @@ def test_blank_line_heredoc_finishes_end_to_end():
     # re-split every _CMDPOS whitespace run (400 lines ~1.4 s, cubic beyond that), and every other
     # rule that may start at any newline rescans the rest of the run from each one (quadratic:
     # 24000 lines ~20 s, indented ~107 s). The sizes stay under the parser limit on purpose.
-    # The linear scan takes ~2.4 s on the indented run, so the bound sits well above that (a loaded
-    # CI runner tipped a 3.0 s bound over) and well below the quadratic times above.
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py. The subprocess
+    # timeout only fences a hang; quadratic growth fails the ratio first.
     _run_bounded('''
-import time
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import detect_dangerous_command
 detect_dangerous_command("ls")
-# Harmless on purpose: a dangerous match short-circuits before every rule has scanned the run.
-for run in ("\\n" * 24000, "\\n    " * 24000):
-    command = "cat <<EOF > notes.txt" + run + "\\nEOF"
-    started = time.perf_counter()
-    assert detect_dangerous_command(command) == (False, None, None)
-    assert time.perf_counter() - started < 10.0
-''', timeout=60)
+
+def scan(command):
+    return detect_dangerous_command(command)
+
+def blanks(n):
+    return "cat <<EOF > notes.txt" + "\\n" * n + "\\nEOF"
+
+def indented(n):
+    return "cat <<EOF > notes.txt" + "\\n    " * n + "\\nEOF"
+
+for build in (blanks, indented):
+    assert assert_linear(scan, build, 24000) == (False, None, None)
+''', timeout=180)
 
 
 def test_substitution_openers_in_comments_and_quoted_heredocs_are_data():
@@ -223,13 +257,17 @@ def test_hash_glued_to_a_closing_paren_does_not_hide_the_nest_after_it():
 
 def test_ansi_c_quoted_empty_opener_is_scanned_to_its_payload():
     # `$''(` nests once normalization drops the empty ANSI-C quote, but its scan stays linear.
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
     _run_bounded('''
-import time
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import detect_hardline_command
-started = time.perf_counter()
-assert detect_hardline_command("echo " + "$''(" * 120 + "rm -rf /" + ")" * 120)[1] == "recursive delete of root filesystem"
-assert detect_hardline_command("echo " + "$''(" * 120 + "reboot")[1] == "system shutdown/reboot"
-assert time.perf_counter() - started < 3.0
+
+def scan(n):
+    assert detect_hardline_command("echo " + "$''(" * n + "rm -rf /" + ")" * n)[1] == "recursive delete of root filesystem"
+    assert detect_hardline_command("echo " + "$''(" * n + "reboot")[1] == "system shutdown/reboot"
+
+detect_hardline_command("ls")
+assert_linear(scan, lambda n: n, 120)
 ''')
 
 

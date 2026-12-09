@@ -93,7 +93,7 @@ class TestProfileScopedSkills:
         """A shared-backend Desktop names the profile in the query only; the write must land in
         that profile and leave the same-named skill of the dashboard's own profile alone."""
         skill_md = (
-            "---\nname: {name}\ndescription: edited\n---\n\n# EDITED\n").format(
+            "---\nname: {name}\ndescription: Edited skill. Not for unrelated tasks.\n---\n\n# EDITED\n").format(
                 name=body.get("name", body.get("id")))
         if "content" in body:
             body = {**body, "content": skill_md}

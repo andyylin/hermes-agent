@@ -46,7 +46,10 @@ jobs:
     # on the split without a planning job.
     name: Run tests (${{ matrix.slice }}/6)
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
-    timeout-minutes: 30
+    # 24 workers on a 4-vCPU hosted runner blow the 600s pooled-batch cap and
+    # SIGKILL most of the slice. The fork matches worker count to the machine
+    # and gives each batch the longer file timeout.
+    timeout-minutes: ${{ github.repository_owner == 'NousResearch' && 30 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -119,8 +122,8 @@ jobs:
           HERMES_TEST_SLICE: ${{ matrix.slice }}/6
           HERMES_TEST_FORKSERVER: "1"
           HERMES_TEST_POOLED: "1"
-          HERMES_TEST_WORKERS: 24
-          HERMES_TEST_FILE_TIMEOUT: 600
+          HERMES_TEST_WORKERS: ${{ github.repository_owner == 'NousResearch' && '24' || '4' }}
+          HERMES_TEST_FILE_TIMEOUT: ${{ github.repository_owner == 'NousResearch' && '600' || '1800' }}
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
@@ -149,7 +152,10 @@ jobs:
     # writer processes per test; a 4-vCPU runner serialises them into timeouts.
     if: inputs.e2e
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
-    timeout-minutes: 30
+    # Three workers on the free 4-vCPU runner were SIGTERM'd (exit 143) at
+    # about 39% with zero failures. Two workers and a longer job budget fit
+    # that runner. Upstream stays at 3 workers and 30 minutes on 8 vCPU.
+    timeout-minutes: ${{ github.repository_owner == 'NousResearch' && 30 || 120 }}
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
@@ -249,7 +255,7 @@ jobs:
           # across unrelated SQLite, tenancy, provider and terminal suites.
           # Bound the trees, not the child readiness/turn timeouts. At 4 the
           # PTY turn and serve-SIGTERM deadlines still starved intermittently.
-          HERMES_TEST_WORKERS: "3"
+          HERMES_TEST_WORKERS: ${{ github.repository_owner == 'NousResearch' && '3' || '2' }}
           # Multi-process episodes (torture chamber, compaction kill -9,
           # gateway liveness, delivery exactly-once through a real gateway,
           # the cron virtual-clock soak) legitimately run past the 300 s default.
@@ -298,10 +304,16 @@ jobs:
           shards=$(python3 - <<'PY'
           import json, pathlib
           root = pathlib.Path("tests/e2e/core/upgrade")
-          shards = ["core"] if any(root.glob("test_*.py")) else []
-          shards += sorted(d.name for d in root.iterdir()
-                           if d.is_dir() and not d.name.startswith(("_", ".")) and any(d.rglob("test_*.py")))
-          print(json.dumps(shards))
+          names = ["core"] if any(root.glob("test_*.py")) else []
+          names += sorted(d.name for d in root.iterdir()
+                          if d.is_dir() and not d.name.startswith(("_", ".")) and any(d.rglob("test_*.py")))
+          # git stays on 16 vCPU upstream; every other shard stays on 8.
+          # Forks resolve matrix.runner through the job runs-on fallback.
+          rows = [{
+              "shard": name,
+              "runner": "blacksmith-16vcpu-ubuntu-2404" if name == "git" else "blacksmith-8vcpu-ubuntu-2404",
+          } for name in names]
+          print(json.dumps(rows))
           PY
           )
           echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
@@ -323,13 +335,15 @@ jobs:
     name: e2e-upgrade (${{ matrix.shard }})
     needs: e2e-upgrade-plan
     # 8 vCPU ran each moved shard within 13% of 16; git was already 11% slower on 16
-    # than on 32 vCPU, so it was not halved again.
-    runs-on: ${{ matrix.shard == 'git' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 60
+    # than on 32 vCPU, so it was not halved again. Forks have no Blacksmith
+    # pool: matrix.runner stays the upstream label and runs-on falls back to
+    # ubuntu-24.04, with a longer budget and fewer workers.
+    runs-on: ${{ github.repository_owner == 'NousResearch' && matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ github.repository_owner == 'NousResearch' && 60 || 120 }}
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.e2e-upgrade-plan.outputs.shards) }}
+        include: ${{ fromJSON(needs.e2e-upgrade-plan.outputs.shards) }}
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
@@ -436,7 +450,7 @@ jobs:
           # Each file drives real installs/updaters (process trees plus uv and
           # git I/O); cpu_count of them at once starves their deadlines. A
           # shard holds at most ~7 files, so this runs each shard in one wave.
-          HERMES_TEST_WORKERS: "6"
+          HERMES_TEST_WORKERS: ${{ github.repository_owner == 'NousResearch' && '6' || '2' }}
           HERMES_TEST_FILE_TIMEOUT: "3000"
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""

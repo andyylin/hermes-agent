@@ -18,6 +18,7 @@ import pytest
 
 from pm import Lockfile, get_package, paths
 from pm.install import _prepare_artifacts
+from pm.package import InstallError
 from pm.store import ALL_TARGETS
 
 pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
@@ -84,9 +85,12 @@ def test_drift_skips_the_build_only_pnpm_on_a_sealed_install(tmp_path, monkeypat
 
     # Sealed install (docker/desktop): build-only packages are absent by design, so neither the
     # startup check nor the tool publish before a venv sync (`hermes pm install --extra`) owes it.
+    # An empty publish is refused; a non-empty set still omits the sealed pnpm.
     monkeypatch.setattr(install, "sealed", lambda: True)
     assert install.drift() == {}
-    assert registry.tool_roots(["pnpm"]) == []
+    with pytest.raises(InstallError, match="empty tool set"):
+        registry.tool_roots(["pnpm"])
+    assert registry.tool_roots(["ffmpeg", "pnpm"]) == ["ffmpeg"]
 
 
 def test_a_bare_install_provisions_pnpm_only_where_it_builds_the_frontends(monkeypatch):

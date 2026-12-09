@@ -4,11 +4,10 @@
 take a delimiter, so a secret-named variable there is not an upload.
 """
 
-import time
-
 import pytest
 
 from approval.detection.patterns import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 
 EXFIL = "upload a secret or credential file via curl/wget (possible exfiltration)"
 PIPE_EXFIL = "pipe a credential file into a curl/wget upload (possible exfiltration)"
@@ -82,7 +81,9 @@ def test_delimiter_flags_of_other_commands_are_not_uploads(command):
 
 
 def test_many_delimiter_flags_in_one_long_command_stay_fast():
-    command = "cut " + " ".join(['-d"$SECRET_SEP"'] * 3000) + " f; true"
-    started = time.monotonic()
-    assert detect_dangerous_command(command)[0] is False
-    assert time.monotonic() - started < 10
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert assert_linear(
+        lambda command: detect_dangerous_command(command)[0],
+        lambda n: "cut " + " ".join(['-d"$SECRET_SEP"'] * n) + " f; true",
+        3000,
+    ) is False

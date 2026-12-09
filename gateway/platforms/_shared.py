@@ -74,6 +74,17 @@ def get_scoped_secret(name: str, default: Any = None, *, external_fallback: bool
     return val if val is not None else default
 
 
+def external_secret_value(home, name: str) -> str:
+    """One entry from *home*'s external-secret snapshot, or empty.
+
+    Named profiles read their own vault alias from that snapshot. The snapshot
+    is per home, so this never borrows another profile's process environment.
+    """
+    from hermes_cli.env_loader import get_secret_source_values
+
+    return (get_secret_source_values(home).get(name) or "").strip()
+
+
 def _current_scope():
     from agent.secret_scope import current_secret_scope
     return current_secret_scope()

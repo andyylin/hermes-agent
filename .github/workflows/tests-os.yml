@@ -11,7 +11,7 @@ name: OS-specific tests
 # reproducing any of the OS behaviour that branch exists for. This workflow
 # is where those markers actually execute:
 #
-#   macos    → ``-m platforms``    on blacksmith-12vcpu-macos-latest
+#   macos    → ``-m platforms``    on blacksmith-12vcpu-macos-latest (forks skip the job)
 #   windows  → ``-m platforms``    on blacksmith-16vcpu-windows-2025 and windows-latest-16-core-arm
 #
 # (tests/conftest.py's ``pytest_collection_modifyitems`` hook skips
@@ -84,21 +84,14 @@ concurrency:
 jobs:
   os-tests:
     name: ${{ matrix.name }}
-    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || (contains(matrix.runner, 'macos') && 'macos-latest' || 'ubuntu-24.04')) }}"
-    timeout-minutes: ${{ matrix.timeout || 30 }}
+    # Windows only. The macOS lane is os-tests-macos so a fork can skip that
+    # job instead of borrowing this runner.
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || 'windows-latest' }}"
+    timeout-minutes: ${{ github.repository_owner == 'NousResearch' && (matrix.timeout || 30) || 90 }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # One job: on 12 vCPU the whole lane takes ~3.4 min (two slices took ~2.5 min
-          # each, and every slice bills its own setup and rounded-up minute).
-          # 16 workers on 12 vCPU: with 12 the VM idles ~22% (files wait on child
-          # processes and sockets); 16 cut the test step 162 -> 139 s (median of 7 runs
-          # each), and 20 was no faster (3 runs).
-          - name: macOS-only tests
-            runner: blacksmith-12vcpu-macos-latest
-            marker: macos
-            workers: '16'
           # 16 vCPU (16 workers, as on 32): the job takes ~4 min instead of ~3.2, still
           # ~2 min ahead of the slowest required jobs, for half the price per minute.
           # Not more workers than cores: these files spawn nested PowerShell trees, and
@@ -108,7 +101,7 @@ jobs:
             runner: blacksmith-16vcpu-windows-2025
             marker: windows
             workers: '16'
-    steps:
+    steps: &os-test-steps
       # macOS has no Blacksmith git mirror (Linux and Windows do), so a plain checkout
       # downloads the whole depth-1 tree from GitHub: 12-80 s, ~20 s typical. Seeding
       # the workspace with a pack of a recent main commit first lets the checkout's
@@ -268,7 +261,6 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-
           LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
 
           # Process substitution would hide the helper's exit status, so write
@@ -327,7 +319,9 @@ jobs:
             -v --tb=short
         env:
           # Per row: see the matrix comments.
-          HERMES_TEST_WORKERS: ${{ matrix.workers }}
+          # 16 workers on windows-latest (4 vCPU) pushed the pipe-drain flood
+          # past its 25s budget. Upstream keeps the matrix worker count.
+          HERMES_TEST_WORKERS: ${{ github.repository_owner == 'NousResearch' && matrix.workers || '4' }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
@@ -350,6 +344,30 @@ jobs:
         # (a half-extracted download, a worktree its later cleanup never removed).
         uses: ./.github/actions/check-clean-worktree
 
+  os-tests-macos:
+    # One job: on 12 vCPU the whole lane takes ~3.4 min (two slices took ~2.5 min
+    # each, and every slice bills its own setup and rounded-up minute).
+    # 16 workers on 12 vCPU: with 12 the VM idles ~22% (files wait on child
+    # processes and sockets); 16 cut the test step 162 -> 139 s (median of 7 runs
+    # each), and 20 was no faster (3 runs).
+    name: macOS-only tests
+    # macos-latest on this fork was cancelled after sitting in the queue with
+    # no runner. Skip the job so GitHub reports skipped. The ubuntu label is
+    # only there so the fork runner guard can render a free label; the if
+    # means that runner is never requested. Upstream keeps the 12 vCPU lane.
+    if: github.repository == 'NousResearch/hermes-agent'
+    runs-on: ${{ github.repository_owner == 'NousResearch' && matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS-only tests
+            runner: blacksmith-12vcpu-macos-latest
+            marker: macos
+            workers: '16'
+    steps: *os-test-steps
+
   os-tests-win-arm64:
     # One 16-core job (16 workers). Each of the two slices it replaced spent ~170 s
     # of its ~330 s on checkout, native build deps and setup-pm, and GitHub bills
@@ -363,8 +381,10 @@ jobs:
     # Separated from os-tests so pull requests outside ARM64 paths skip it while
     # push, dispatch, and release runs still execute it.
     name: Windows-only tests (arm64)
-    if: inputs.windows_arm64
-    runs-on: windows-latest-16-core-arm
+    # windows-latest-16-core-arm is not registered on this fork, so the job
+    # queues forever. Upstream keeps the arm64 lane; forks skip it.
+    if: inputs.windows_arm64 && github.repository == 'NousResearch/hermes-agent'
+    runs-on: ${{ github.repository_owner == 'NousResearch' && 'windows-latest-16-core-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - name: Checkout code

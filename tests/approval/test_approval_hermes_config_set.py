@@ -13,14 +13,13 @@ an approval it has no business demanding:
 The rule is anchored to a real invocation instead, so the read above stays a read.
 """
 
-import time
-
 import pytest
 
 from approval.detection.patterns import (
     _iter_dangerous_descriptions,
     detect_dangerous_command,
 )
+from tests.fixtures.linear_time import assert_linear
 
 POLICY_RULE = "hermes config set approval settings"
 
@@ -124,8 +123,9 @@ def test_a_long_global_option_run_stays_linear():
     """The global-option run must not backtrack exponentially: a plain nested `(?:\\s+...)*`
     measured 0.34s per pattern at 30 flags and doubled every 2 more, and this rule is scanned
     on every terminal command."""
-    command = "hermes " + " ".join(["--flag=value"] * 40) + " config set approvals.mode off"
-    start = time.perf_counter()
-    detect_dangerous_command(command)
-    elapsed = time.perf_counter() - start
-    assert elapsed < 2.0, f"detection took {elapsed:.3f}s for a 40-flag run"
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(
+        detect_dangerous_command,
+        lambda n: "hermes " + " ".join(["--flag=value"] * n) + " config set approvals.mode off",
+        40,
+    )

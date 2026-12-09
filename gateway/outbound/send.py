@@ -469,7 +469,12 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
         return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
-    return {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    raw = getattr(last_result, "raw_response", None)
+    if isinstance(raw, dict) and raw.get("ambiguous"):
+        # Ack lost after the connector may have delivered: the model must not resend.
+        result["delivery_unconfirmed"] = "The attachment may already have been delivered; do not resend."
+    return result
 
 
 async def _dispatch_on_gateway_loop(runner, make_coro, log_message):

@@ -222,10 +222,21 @@ class TestRepackStampede:
         shim_dir.mkdir()
         pidfile = tmp_path / "grandchild.pid"
         shim = shim_dir / "git"
-        shim.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pidfile}\nwait\n")
+        # The grandchild records its own pid. A 1s timeout kills `nice`+`sh` on a
+        # loaded runner before `echo $!` runs, so the pidfile is empty.
+        shim.write_text(
+            "#!/bin/sh\n"
+            f"pidfile={pidfile}\n"
+            "(\n"
+            "  printf '%s\\n' \"$$\" > \"$pidfile.tmp\"\n"
+            "  mv \"$pidfile.tmp\" \"$pidfile\"\n"
+            "  exec sleep 300\n"
+            ") &\n"
+            "wait\n"
+        )
         shim.chmod(0o755)
         monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
-        monkeypatch.setattr(worktree_ops, "_REPACK_TIMEOUT", 1)
+        monkeypatch.setattr(worktree_ops, "_REPACK_TIMEOUT", 20)
 
         worktree_ops._run_bounded_repack(str(tmp_path))
 

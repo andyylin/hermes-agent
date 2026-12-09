@@ -183,16 +183,31 @@ def interpreter_satisfies_core_markers(version: tuple[int, ...]) -> bool:
     return version >= (3, 14)
 
 
+def _default_config_value(node: ast.AST) -> ast.AST | None:
+    """The value of a top-level ``DEFAULT_CONFIG`` assignment, annotated or not.
+
+    v1.0.0 writes ``DEFAULT_CONFIG: dict[str, Any] = {...}`` (``ast.AnnAssign``).
+    A parser that only walks ``ast.Assign`` misses that form and reports that
+    the stamp is absent.
+    """
+    if isinstance(node, ast.Assign):
+        named = any(isinstance(target, ast.Name) and target.id == "DEFAULT_CONFIG"
+                    for target in node.targets)
+        return node.value if named else None
+    if (isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "DEFAULT_CONFIG"):
+        return node.value
+    return None
+
+
 def schema_version(source: str) -> int:
     tree = ast.parse(source)
     for node in tree.body:
-        if not isinstance(node, ast.Assign):
+        value = _default_config_value(node)
+        if not isinstance(value, ast.Dict):
             continue
-        named = any(isinstance(target, ast.Name) and target.id == "DEFAULT_CONFIG"
-                    for target in node.targets)
-        if not named or not isinstance(node.value, ast.Dict):
-            continue
-        for key, item in zip(node.value.keys, node.value.values):
+        for key, item in zip(value.keys, value.values):
             if isinstance(key, ast.Constant) and key.value == "_config_version":
                 if isinstance(item, ast.Constant) and isinstance(item.value, int):
                     return item.value

@@ -332,6 +332,31 @@ def fsync_directory(path: str | Path) -> None:
         os.close(fd)
 
 
+def _exclusive_rename_published(temporary: str | Path, path: str | Path) -> bool:
+    """Rename *temporary* onto *path*. False when a winner is already published.
+
+    Windows ``os.rename`` raises ``FileExistsError`` when the destination exists. A destination
+    another caller already has open raises ``PermissionError`` instead (access denied): CPython
+    opens files without ``FILE_SHARE_DELETE``, so the lost race is not reported as "already
+    exists". Either one must leave the winner untouched. A ``PermissionError`` with no file at
+    *path* is a real denial and propagates.
+    """
+    destination = Path(path)
+    try:
+        os.rename(temporary, destination)
+    except FileExistsError:
+        return False
+    except PermissionError:
+        try:
+            published = destination.exists()
+        except OSError:
+            published = False
+        if published:
+            return False
+        raise
+    return True
+
+
 def publish_new_file(temporary: str | Path, path: str | Path) -> bool:
     """Move the complete, synced *temporary* to *path* unless a file is already there; False when
     one is, and the caller then reads that winner and removes *temporary*.
@@ -339,16 +364,13 @@ def publish_new_file(temporary: str | Path, path: str | Path) -> bool:
     The hard-link-free way to publish a file exactly once (Termux's Python has no ``os.link``;
     FAT, exFAT and some SMB shares refuse links): a reader only ever sees no file or the whole
     content, and racing first writers agree on one winner. Windows ``rename`` never replaces an
-    existing file. POSIX ``rename`` does, so a sibling ``<name>.lock`` flock covers the check and
-    the replace.
+    existing file, and a held winner raises ``PermissionError`` rather than ``FileExistsError``.
+    POSIX ``rename`` does replace, so a sibling ``<name>.lock`` flock covers the check and the
+    replace.
     """
     path = Path(path)
     if os.name == "nt":
-        try:
-            os.rename(temporary, path)
-        except FileExistsError:
-            return False
-        return True
+        return _exclusive_rename_published(temporary, path)
     fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)

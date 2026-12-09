@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from approval.gate import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.mark.parametrize("command", [
@@ -112,12 +113,17 @@ def test_dev_socket_redirect_scan_is_linear_on_a_long_digit_run():
     # A `[0-9]*` fd prefix on the operator regex rescanned a digit run from every offset (~21 s at 50k
     # chars, holding the GIL), so the probe runs in a subprocess with a timeout.
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    # The subprocess timeout only fences a hang; quadratic growth fails the ratio.
     code = """
-import time
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.patterns import _DevSocketRedirectMatcher
-started = time.perf_counter()
-assert _DevSocketRedirectMatcher().search("cat /dev/ " + "1" * 50_000 + " x ; true") is None
-assert time.perf_counter() - started < 2.0
+matcher = _DevSocketRedirectMatcher()
+assert assert_linear(
+    lambda text: matcher.search(text),
+    lambda n: "cat /dev/ " + "1" * n + " x ; true",
+    50_000,
+) is None
 """
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=20, cwd=repo_root,
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=repo_root,
                    env={**os.environ, "PYTHONPATH": repo_root})

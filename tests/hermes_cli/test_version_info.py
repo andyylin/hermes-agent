@@ -298,12 +298,21 @@ def test_newer_patch_keeps_the_fetched_calver_release(tmp_path, monkeypatch):
     assert info.distance == 1
 
 
-def test_this_checkout_reports_v0_23_3(monkeypatch):
+def test_this_checkout_reports_its_declared_project_version(monkeypatch):
+    """The reported release follows pyproject, not a hardcoded old tag.
+
+    A checkout whose declared version is on a newer line than every merged
+    semver tag (1.0.0 after the 0.23.3-era tags) reports that declaration.
+    """
+    from hermes_cli.version_info import _checkout_project_version
+
     repo = Path(__file__).resolve().parents[2]
     monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
     monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: repo)
     _reset_version_info_cache()
-    assert get_version_info().base_version == "0.23.3"
+    declared = _checkout_project_version(repo)
+    assert declared is not None
+    assert get_version_info().base_version == declared
 
 
 def _git(repo: Path, home: Path, *args: str) -> str:

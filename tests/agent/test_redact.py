@@ -2,11 +2,11 @@
 
 import ast
 import logging
-import time
 
 import pytest
 
 from agent.redact import mask_secret, redact_sensitive_text, RedactingFormatter
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.fixture(autouse=True)
@@ -632,12 +632,11 @@ class TestTelegramTokens:
         terminal-output redaction. The colon is what routes the text through
         the Telegram pass.
         """
-        import time
-
-        text = "_typelessdata: " + "0" * 100_000 + "\n"
-        t0 = time.perf_counter()
-        assert redact_sensitive_text(text, force=True) == text
-        assert time.perf_counter() - t0 < 2.0
+        n = 100_000
+        built = lambda length: "_typelessdata: " + "0" * length + "\n"
+        assert assert_linear(
+            lambda sample: redact_sensitive_text(sample, force=True), built, n,
+        ) == built(n)
 
     def test_token_after_long_digit_run_still_redacted(self):
         # The lookbehind must not change matching: a real token whose id
@@ -1025,13 +1024,14 @@ class TestConfigKeyRedosResistance:
     """
 
     def test_long_dotted_run_completes_fast(self):
-        import time
-
         # 100 dotted segments with no '=' — worst case for the old pattern.
-        text = ".".join(["segment"] * 100) + " end"
-        t0 = time.perf_counter()
-        assert redact_sensitive_text(text) == text
-        assert time.perf_counter() - t0 < 2.0
+        n = 100
+        text = ".".join(["segment"] * n) + " end"
+        assert assert_linear(
+            redact_sensitive_text,
+            lambda length: ".".join(["segment"] * length) + " end",
+            n,
+        ) == text
 
     def test_long_dotted_run_with_keyword_completes_fast(self):
         """Exercise _CFG_DOTTED_RE directly (bypasses the keyword pre-gate).
@@ -1041,12 +1041,13 @@ class TestConfigKeyRedosResistance:
         test includes a keyword but no '=' so the regex runs and must still
         complete quickly thanks to the possessive quantifiers.
         """
-        import time
-
-        text = ".".join(["segment"] * 100) + ".token end"
-        t0 = time.perf_counter()
-        assert redact_sensitive_text(text) == text
-        assert time.perf_counter() - t0 < 2.0
+        n = 100
+        text = ".".join(["segment"] * n) + ".token end"
+        assert assert_linear(
+            redact_sensitive_text,
+            lambda length: ".".join(["segment"] * length) + ".token end",
+            n,
+        ) == text
 
     def test_long_dotted_secret_still_redacted(self):
         # Possessive quantifiers must not change matching behavior.
@@ -1057,16 +1058,16 @@ class TestConfigKeyRedosResistance:
 
     def test_long_opaque_assignment_run_completes_fast(self):
         """Lowercase env scanning stays linear on compaction payload blobs."""
-        import time
-
         # A serialized tool payload can contain a long opaque alphanumeric
         # value followed by '=' without containing a secret-key suffix.  The
         # old unanchored lowercase-env pattern retried its greedy prefix from
         # every byte, making this quadratic while holding the GIL.
-        text = "a" * 20_000 + "=value"
-        t0 = time.perf_counter()
-        assert redact_sensitive_text(text, force=True) == text
-        assert time.perf_counter() - t0 < 2.0
+        n = 20_000
+        assert assert_linear(
+            lambda sample: redact_sensitive_text(sample, force=True),
+            lambda length: "a" * length + "=value",
+            n,
+        ) == "a" * n + "=value"
 
     def test_dotted_cfg_scan_stays_linear_with_keyword_elsewhere(self):
         """_CFG_DOTTED_RE must stay linear once the pre-gate passes.
@@ -1077,25 +1078,24 @@ class TestConfigKeyRedosResistance:
         run-start lookbehind the sub retries that prefix from every byte of
         the run (quadratic while holding the GIL).
         """
-        import time
-
-        text = "password=hunter2\n" + "a." * 15_000 + "=value"
-        t0 = time.perf_counter()
-        result = redact_sensitive_text(text, force=True)
+        n = 15_000
+        result = assert_linear(
+            lambda sample: redact_sensitive_text(sample, force=True),
+            lambda length: "password=hunter2\n" + "a." * length + "=value",
+            n,
+        )
         assert "hunter2" not in result
-        assert time.perf_counter() - t0 < 2.0
 
     def test_yaml_assign_redos_resistance(self):
         """_YAML_ASSIGN_RE must not backtrack excessively on long inputs."""
-        import time
-
         # 100 lines of a long dotted key with a secret keyword but no
         # matching colon-value form — stresses the regex without matching.
-        line = "a." * 50 + "token not_an_assignment"
-        text = "\n".join([line] * 100)
-        t0 = time.perf_counter()
-        redact_sensitive_text(text)
-        assert time.perf_counter() - t0 < 2.0
+        # The dotted-segment count is what used to backtrack; scale that.
+        def build(length):
+            line = "a." * length + "token not_an_assignment"
+            return "\n".join([line] * 100)
+
+        assert_linear(redact_sensitive_text, build, 50)
 
     def test_yaml_assign_secret_still_redacted(self):
         # Possessive quantifiers must not change YAML matching behavior.
@@ -1523,10 +1523,12 @@ class TestSecretFileAssignmentRedaction:
                                     force=True, file_read=True, secret_file=True)
         assert out.startswith(rc) and self.SYNTH not in out and "5|MAX_TOKENS: 100" in out and "~/pw" not in out
         # The gutter-tolerant anchors must stay linear: a wide indented line is not a stall.
-        wide = "1|" + " " * 20000 + "token:"
-        started = time.perf_counter()
-        assert redact_sensitive_text(wide, force=True, file_read=True, secret_file=True) == wide
-        assert time.perf_counter() - started < 1.0
+        wide_n = 20000
+        assert assert_linear(
+            lambda sample: redact_sensitive_text(sample, force=True, file_read=True, secret_file=True),
+            lambda length: "1|" + " " * length + "token:",
+            wide_n,
+        ) == "1|" + " " * wide_n + "token:"
 
 
 class TestHermesHomePathClassification:
@@ -1887,12 +1889,11 @@ class TestFlagAndKeyShapedCredentials:
             assert "Zq8xR2vT9pL4mN7k" not in out and kept in out
 
     def test_unterminated_quotes_scan_in_linear_time(self):
-        import time
+        def build(n):
+            blocks = max(1, n * 160 // 8000)
+            return ('--password "' + "a" * 600 + "\n") * blocks + "--password '" * n
 
-        text = ('--password "' + "a" * 600 + "\n") * 160 + "--password '" * 8000
-        start = time.perf_counter()
-        redact_sensitive_text(text, force=True)
-        assert time.perf_counter() - start < 2.0
+        assert_linear(lambda sample: redact_sensitive_text(sample, force=True), build, 8000)
 
     @pytest.mark.parametrize("text", [
         "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=Zq8xR2vT9pL4mN7kQwErTyUi0==;EndpointSuffix=x",
@@ -1993,10 +1994,9 @@ class TestPasswordOnlyConnStrings:
         assert redact_sensitive_text(text, force=True) == text
 
     def test_repeated_scheme_prefixes_scan_in_linear_time(self):
-        import time
-
         for unit in ("redis://:", "redis://u:"):
-            text = unit * (100_000 // len(unit))
-            t0 = time.perf_counter()
-            redact_sensitive_text(text, force=True)
-            assert time.perf_counter() - t0 < 0.5, unit
+            assert_linear(
+                lambda sample: redact_sensitive_text(sample, force=True),
+                lambda n, unit=unit: unit * n,
+                100_000 // len(unit),
+            )

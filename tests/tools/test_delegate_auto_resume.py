@@ -46,7 +46,7 @@ def _settled(delegation_id):
         finally:
             conn.close()
         return got if got and got[0] != "running" and got[2] else None
-    _state, delivery, event = wait_until(row, what=f"{delegation_id} to finish")
+    _state, delivery, event = wait_until(row, timeout=60, what=f"{delegation_id} to finish")
     return _completion(delegation_id) if delivery == "pending" else json.loads(event)
 
 

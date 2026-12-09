@@ -182,6 +182,12 @@ def test_schema_version_reads_the_default_config_stamp():
     assert safety.schema_version(source) == 51
 
 
+def test_schema_version_reads_an_annotated_default_config_stamp():
+    """The typed form is what hermes_cli/config_defaults.py ships. An Assign-only parser raises."""
+    source = "DEFAULT_CONFIG: dict[str, Any] = {'_config_version': 57, 'model': {}}\n"
+    assert safety.schema_version(source) == 57
+
+
 def test_squash_candidate_flags_score_ancestry_without_dropping_the_finding():
     """A one-parent squash is not a descendant of the scored tag; that is a flag.
 

@@ -419,16 +419,23 @@ describe('ZoomableImage gallery', () => {
     }
 
     // One swipe steps once, even while it keeps scrolling over the image it
-    // landed on; the next step needs a pause between gestures.
-    await swipeBack()
-    expect(shown()).toBe('https://e.x/b.png')
-    await swipeBack()
-    expect(shown()).toBe('https://e.x/b.png')
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 300))
-    })
-    await swipeBack()
-    expect(shown()).toBe('https://e.x/a.png')
+    // landed on. The idle gap is the gesture timer, not wall clock: under a
+    // loaded runner the two acts can take longer than the 250ms idle and a
+    // real setTimeout would turn the second swipe into a new gesture.
+    vi.useFakeTimers()
+    try {
+      await swipeBack()
+      expect(shown()).toBe('https://e.x/b.png')
+      await swipeBack()
+      expect(shown()).toBe('https://e.x/b.png')
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      await swipeBack()
+      expect(shown()).toBe('https://e.x/a.png')
+    } finally {
+      vi.useRealTimers()
+    }
 
     await act(async () => {
       fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })

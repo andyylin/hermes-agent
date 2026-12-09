@@ -1,11 +1,11 @@
 """Incoming-webhook URLs (Slack, Discord, Teams): the URL itself is the credential (#118022)."""
 
 import logging
-import time
 
 import pytest
 
 from agent.redact import RedactingFormatter, redact_sensitive_text
+from tests.fixtures.linear_time import assert_linear
 
 
 class TestIncomingWebhookUrls:
@@ -169,14 +169,13 @@ class TestWebhookUrlShapes:
             assert out.endswith(suffix)
             assert redact_sensitive_text(out) == out  # a second pass leaves the mask alone
 
-    @pytest.mark.parametrize("text", [
-        "https://a.logic.azure.com/workflows/" * 1400,
-        "https://a.logic.azure.com/" + "workflows/" * 8000,
-        ("https://a.logic.azure.com/" + "b/" * 8 + "workflows/" + "c" * 500 + "?" + "a&" * 300) * 60,
+    @pytest.mark.parametrize("build, n", [
+        (lambda n: "https://a.logic.azure.com/workflows/" * n, 1400),
+        (lambda n: "https://a.logic.azure.com/" + "workflows/" * n, 8000),
+        (lambda n: ("https://a.logic.azure.com/" + "b/" * 8 + "workflows/" + "c" * 500 + "?" + "a&" * 300) * n, 60),
     ], ids=["repeated-url", "repeated-path", "repeated-capped-url"])
-    def test_teams_workflows_rule_is_linear_on_repeated_urls(self, text):
+    def test_teams_workflows_rule_is_linear_on_repeated_urls(self, build, n):
         """Attacker-shaped tool output must not stall redaction (the uncapped arm took ~48 s on
-        the first input). The bound is generous; the capped rule runs in tens of ms."""
-        t0 = time.perf_counter()
-        redact_sensitive_text(text)
-        assert time.perf_counter() - t0 < 2.0
+        the first input). Quadratic growth fails the ratio; a fixed 2 s bound does not."""
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert_linear(redact_sensitive_text, build, n)

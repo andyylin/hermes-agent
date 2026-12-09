@@ -581,8 +581,6 @@ def test_live_turn_proceeds_when_review_acknowledgement_times_out(monkeypatch):
     """A broken review abort path must not block the foreground indefinitely.
     The live turn proceeds after the bounded wait, retaining foreground priority.
     """
-    import time
-
     import agent.background_review as background_review_module
 
     review_entered = threading.Event()
@@ -625,12 +623,19 @@ def test_live_turn_proceeds_when_review_acknowledgement_times_out(monkeypatch):
     assert review_entered.wait(2.0)
 
     boundary_calls = []
-    _install_live_turn_boundary(
-        monkeypatch, lambda: boundary_calls.append(True)
-    )
+    boundary_reached = threading.Event()
+
+    def _mark_boundary():
+        boundary_calls.append(True)
+        boundary_reached.set()
+
+    _install_live_turn_boundary(monkeypatch, _mark_boundary)
     relay_calls = _install_relay_recorder(monkeypatch, run)
 
-    started = time.monotonic()
+    # Cancel budget is patched to 0.01s above. The review interrupt and the review
+    # itself stay wedged for 5s and are released only after this wait, so the
+    # boundary arriving here means the turn used that budget. 4.5s is thread-startup
+    # slack under the wedge: a turn that waits for the acknowledgement cannot arrive.
     live_result = {}
     live = _REAL_THREAD(
         target=_run_wrapped_live_turn_to_boundary,
@@ -638,15 +643,14 @@ def test_live_turn_proceeds_when_review_acknowledgement_times_out(monkeypatch):
         daemon=True,
     )
     live.start()
-    live.join(timeout=5.0)
-
-    elapsed = time.monotonic() - started
+    reached_boundary = boundary_reached.wait(4.5)
 
     allow_interrupt_return.set()
     allow_review_return.set()
     worker.join(timeout=2.0)
+    live.join(timeout=2.0)
 
-    assert elapsed < 2.0
+    assert reached_boundary, "live turn waited out the review acknowledgement"
     assert interrupt_entered.is_set()
     assert interrupt_returned.wait(2.0)
     assert not worker.is_alive()

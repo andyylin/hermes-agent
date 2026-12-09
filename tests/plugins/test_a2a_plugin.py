@@ -1493,6 +1493,7 @@ class TestMultiAgentRouting:
     def test_path_routed_agent_card_uses_prefix_and_canonical_path(self, monkeypatch):
         from plugins.platforms.a2a.adapter import A2AAdapter
         from gateway.config import PlatformConfig
+        from tools.registry import discover_builtin_tools
 
         adapter = A2AAdapter(PlatformConfig(enabled=True, extra={
             "agents": {
@@ -1509,11 +1510,15 @@ class TestMultiAgentRouting:
         assert route["agent"]["slug"] == "research"
         assert route["subpath"] == "/.well-known/agent-card.json"
 
+        discover_builtin_tools()
         card = adapter._build_card("http://agents.example.com/", agent=route["agent"])
         assert card["name"] == "Research Agent"
         assert card["supportedInterfaces"][0]["url"] == "http://agents.example.com/research/"
         assert card["supportedInterfaces"][0]["tenant"] == "research"
-        assert {s["name"] for s in card["skills"]} == {"research", "web"}
+        # Skills are registered toolsets in the capability list. "research" is the
+        # agent slug; only "web" is a builtin toolset. Discover first so an empty
+        # registry cannot fall back to advertising the raw capability names.
+        assert {s["name"] for s in card["skills"]} == {"web"}
 
     def test_tenant_routing_selects_agent_without_path_prefix(self):
         from plugins.platforms.a2a.adapter import A2AAdapter

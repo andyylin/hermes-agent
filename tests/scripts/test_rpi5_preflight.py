@@ -31,7 +31,8 @@ def _home(tmp_path: Path, name: str, *, bitwarden: bool = True, encrypted_cache:
     if bitwarden:
         cache = "    encrypted_cache:\n      enabled: true\n      max_stale_seconds: 604800\n"
         (home / "config.yaml").write_text(
-            "secrets:\n  bitwarden:\n    enabled: true\n    project_id: proj-1\n"
+            "secrets:\n  bitwarden:\n    enabled: true\n"
+            "    project_id: 11111111-1111-1111-1111-111111111111\n"
             "    auto_install: false\n    cache_ttl_seconds: 0\n" + (cache if encrypted_cache else ""),
             encoding="utf-8")
         (home / ".env").write_text(f"BWS_ACCESS_TOKEN={TOKEN}\n", encoding="utf-8")
