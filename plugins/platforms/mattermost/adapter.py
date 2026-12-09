@@ -588,16 +588,17 @@ class MattermostAdapter(BasePlatformAdapter):
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
-            file_ids, caption_parts = [], []
+            file_ids, caption_parts, owed = [], [], []
             try:
                 for image_url, alt_text in chunk:
                     loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is None and not image_url.startswith("file://"):
-                        # Refused/failed remote image already left the reply text: keep the link.
-                        sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                               metadata=metadata)
-                        delivered = delivered or sent.success
+                        # The link already left as text. That is not delivered media,
+                        # and the per-image fallback must not send the same link again.
+                        await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                        metadata=metadata)
                         continue
+                    owed.append((image_url, alt_text))
                     if alt_text:
                         caption_parts.append(alt_text)
                     if loaded is not None and (fid := await self._upload_file(chat_id, *loaded)):
@@ -613,13 +614,13 @@ class MattermostAdapter(BasePlatformAdapter):
                 else:
                     logger.warning("Mattermost: multi-image post failed, falling back")
                     fallback = await super().send_multiple_images(
-                        chat_id, chunk, metadata, human_delay=human_delay, reply_to=reply_to)
+                        chat_id, owed, metadata, human_delay=human_delay, reply_to=reply_to)
                     delivered = delivered or fallback.success
             except Exception as e:
                 logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
                                chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(
-                    chat_id, chunk, metadata, human_delay=human_delay, reply_to=reply_to)
+                    chat_id, owed, metadata, human_delay=human_delay, reply_to=reply_to)
                 delivered = delivered or fallback.success
         return SendResult(success=delivered, error=None if delivered else "all images failed to send")
 
@@ -879,8 +880,12 @@ def interactive_setup() -> None:
     save_env_value("MATTERMOST_TOKEN", token)
     print_success("Mattermost token saved")
     print()
-    info("🔒 Security: Restrict who can use your bot", "   To find your user ID: click your avatar → Profile",
-         "   or use the API: GET /api/v4/users/me")
+    info("🔒 Security: Restrict who can use your bot",
+         "   To find your user ID (the profile dialog does not show it):",
+         "   Admins: System Console → User Management → Users → open your user.",
+         "   Anyone: while logged in, open <server>/api/v4/users/me in a browser tab.",
+         "   With the bot token: GET <server>/api/v4/users/username/<your-username>.",
+         "   Copy the \"id\" field. /users/me with the bot token returns the bot's ID.")
     print()
     allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")
     if allowed_users:
