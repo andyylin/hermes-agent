@@ -5,11 +5,10 @@ match that started inside another (``my-sk-learn-config.1//0…`` skipped as a g
 ``1//0…log-sk-abc.<key>`` ending at the ``.``) hid the key it ran on into.
 """
 
-import time
-
 import pytest
 
 from agent.redact import redact_sensitive_text
+from tests.fixtures.linear_time import assert_linear
 
 G1 = "1//" + "0aS42YiA\u200b3ML0Entm5qgXXDNJHdAq"  # zero-width-split refresh token
 GLC = "gl" + "c_PUxeylAbudU5oacBSIskLkgtDcQ"
@@ -56,7 +55,11 @@ def test_key_past_a_match_contained_in_an_earlier_one_is_masked(refresh):
 
 
 def test_many_short_glued_lines_stay_linear():
-    text = "my-sk-a.\n" * 11_112  # 100k chars, every line a skipped glued candidate
-    t0 = time.perf_counter()
-    assert redact_sensitive_text(text, force=True) == text
-    assert time.perf_counter() - t0 < 2.0
+    # 100k chars, every line a skipped glued candidate.
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    n = 11_112
+    assert assert_linear(
+        lambda text: redact_sensitive_text(text, force=True),
+        lambda length: "my-sk-a.\n" * length,
+        n,
+    ) == "my-sk-a.\n" * n

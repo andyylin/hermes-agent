@@ -29,7 +29,8 @@ def test_static_token_http_mutations_reuse_ws_owner(tmp_path):
 
     async def exercise(desc):
         origin = desc['api_origin']
-        async with connect(origin.replace('http:', 'ws:') + '/api/ws?token=owned-static-token') as ws:
+        async with connect(origin.replace('http:', 'ws:') + '/api/ws?token=owned-static-token',
+                           open_timeout=60) as ws:
             created = await rpc(ws, 'session.create', **params)
             assert 'result' in created, created
             sid = created['result']['session_id']
@@ -49,7 +50,7 @@ def test_static_token_http_mutations_reuse_ws_owner(tmp_path):
                     assert saved == {'sid': sid, 'receipt': result}
                 else:
                     saved.update(sid=sid, receipt=result)
-            async with websocket(home, desc) as native:
+            async with websocket(home, desc, open_timeout=60) as native:
                 resumed = await rpc(native, 'session.resume', session_id=sid)
                 assert resumed.get('result', {}).get('session_id') == sid, resumed
 

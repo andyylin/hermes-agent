@@ -80,9 +80,21 @@ def live_socket(tmp_path, monkeypatch):
 @pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("key", ["model", "terminal.backend", "OPENROUTER_API_KEY"])
 def test_a_key_that_cannot_change_a_platform_never_waits_on_the_gateway(live_socket, key):
+    # Not a socket wait: these keys return before reconcile_running_gateway_platforms,
+    # whose default timeout is 15s and would hold this fixture's connection. The
+    # decision itself can be slow on a cold runner (platform-registry imports), so
+    # time that once as the baseline and require the note to stay within a small
+    # multiple of it, capped under half the designed socket timeout.
+    designed_socket_timeout = 15.0
+    started = time.monotonic()
+    decides = gateway_platform_live._can_change_a_platform(key)
+    baseline = time.monotonic() - started
+    assert decides is False
+
     started = time.monotonic()
     assert gateway_platform_live.config_set_live_note(key) is None
-    assert time.monotonic() - started < 5
+    elapsed = time.monotonic() - started
+    assert elapsed < min(designed_socket_timeout / 2, max(1.0, baseline * 3))
     assert live_socket["connections"] == 0
 
 

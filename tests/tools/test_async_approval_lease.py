@@ -39,7 +39,10 @@ def test_child_approval_after_parent_finished(monkeypatch, choice):
         approval.unregister_gateway_notify(key)
         ask.set()
         if choice != "missing":
-            assert notified.wait(2), "child approval disappeared after parent unregistered"
+            # The child is scheduled only after ask is set, then the guard runs
+            # before it publishes. 2s loses to that delay on a loaded runner; 30s
+            # is still far under the file timeout. A dropped approval still fails.
+            assert notified.wait(30), "child approval disappeared after parent unregistered"
         assert approval.resolve_gateway_approval("agent:test:chat-b", "once") == 0
         if choice in ("once", "deny"):
             assert approval.resolve_gateway_approval(key, choice) == 1

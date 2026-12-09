@@ -1,8 +1,7 @@
 """Remote content reaching a shell through a pipe or process substitution."""
 
-import time
-
 from approval.gate import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 
 
 class TestPipeRemoteToShellPattern:
@@ -84,32 +83,22 @@ class TestPipeRemoteToShellPattern:
     def test_wrapper_chain_does_not_backtrack(self):
         # `-u a=1` parses as a valued flag or as a bare flag plus an assignment, so without the
         # atomic/possessive groups the second chain backtracks exponentially (~50 s here).
-        for command in (
-            "curl x | " + "sudo -E env A=1 nice " * 40 + "less",
-            "curl x | env " + "-u a=1 " * 24 + "cat",
-        ):
-            start = time.perf_counter()
-            assert not self._hits(command)
-            assert time.perf_counter() - start < 3, command[:40]
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert not assert_linear(
+            self._hits, lambda n: "curl x | " + "sudo -E env A=1 nice " * n + "less", 40,
+        )
+        assert not assert_linear(
+            self._hits, lambda n: "curl x | env " + "-u a=1 " * n + "cat", 24,
+        )
 
     def test_many_fetch_pipes_scan_in_linear_time(self):
         # A leading `.*` after curl rescanned the tail from every fetch word (quadratic: ~5s here).
-        # Assert SCALING, not a fixed wall clock: a loaded CI runner makes any absolute bound flaky,
-        # but quadratic blowup still shows as ~16x for 4x the input while linear stays near 4x.
-        def scan(n):
-            command = "curl | " * n + "x"
-            start = time.perf_counter()
-            detect_dangerous_command(command)
-            return time.perf_counter() - start
-
-        def best(n):  # drop load spikes: the least-loaded of three samples
-            return min(scan(n) for _ in range(3))
-
-        base = best(1000)
-        wide = best(4000)
-        # Linear 4x the input stays near 4x the time; quadratic is ~16x. Floor the bound at 2s per the
-        # test guide so a fast baseline cannot make it tight on a loaded runner.
-        assert wide < max(2.0, base * 8)
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert_linear(
+            detect_dangerous_command,
+            lambda n: "curl | " * n + "x",
+            4000,
+        )
 
     def test_or_list_is_not_a_pipe_for_the_widened_sink(self):
         pipe = "|"

@@ -3,6 +3,7 @@
 import pytest
 
 from agent.redact import redact_sensitive_text
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.fixture(autouse=True)
@@ -96,19 +97,21 @@ def test_template_value_does_not_hide_a_semicolon_sibling(scheme, query, expecte
 
 
 def test_template_sibling_chain_scans_in_linear_time():
-    import time
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    def build(n):
+        return "postgresql://h/db?password=" + "${PG};password=" * n + "Zq7x9LmP2kk"
 
-    text = "postgresql://h/db?password=" + "${PG};password=" * 30_000 + "Zq7x9LmP2kk"
-    t0 = time.perf_counter()
-    assert redact_sensitive_text(text, force=True).endswith(";password=***")
-    assert time.perf_counter() - t0 < 2.0
+    assert assert_linear(
+        lambda text: redact_sensitive_text(text, force=True), build, 30_000,
+    ).endswith(";password=***")
 
 
 def test_repeated_db_schemes_without_query_scan_in_linear_time():
-    import time
-
-    # 300k chars: about 10 s if the run stops crossing ``://``, so a 2 s bound still catches it.
-    text = "postgresql://h/" * (300_000 // 15)
-    t0 = time.perf_counter()
-    redact_sensitive_text(text, force=True)
-    assert time.perf_counter() - t0 < 2.0
+    # 300k chars: about 10 s if the run stops crossing ``://``. Quadratic growth
+    # still fails the ratio; a fixed 2 s bound does not survive a slow runner.
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(
+        lambda text: redact_sensitive_text(text, force=True),
+        lambda n: "postgresql://h/" * n,
+        300_000 // 15,
+    )

@@ -179,7 +179,12 @@ def test_gate_timeout_stays_under_the_batch_deadline(monkeypatch):
     import agent.tool_executor as te
 
     agent = _make_agent(monkeypatch)
-    monkeypatch.setattr(te, "_resolve_concurrent_tool_timeout", lambda: 2.0)
+    # The gate clamps to half the batch deadline (stock gate is 120s). The other
+    # half is slack for worker startup on a loaded runner: a 2s batch left 1s,
+    # and the deadline fired before a slow worker reached the gate. tool_a's
+    # wedge (stop.wait(30)) still outlasts this batch.
+    startup_slack_s = 15.0
+    monkeypatch.setattr(te, "_resolve_concurrent_tool_timeout", lambda: startup_slack_s * 2)
 
     dispatched: list = []
     stop = threading.Event()

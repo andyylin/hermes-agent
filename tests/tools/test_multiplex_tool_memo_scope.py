@@ -88,7 +88,7 @@ def test_skill_manage_schema_stable_but_creation_follows_active_profile(two_prof
                                          (prof_b, "brain-b", prof_a, "only-b"),
                                          (prof_a, "brain-a", prof_b, "second-a")):
         content = (f"---\nname: {name}\n"
-                   "description: Use when checking routing. Create in the active profile.\n"
+                   "description: Check routing. Not for unrelated tasks.\n"
                    "---\n\n# Scoped skill\n")
 
         def create():

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+import hermes_cli.cli_render as cli_render
+
 
 @pytest.fixture
 def cli_mod(monkeypatch):
@@ -268,19 +270,23 @@ class TestOsc11DrainGuard:
         for v in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
             monkeypatch.delenv(v, raising=False)
 
-        # DA1 answered immediately (herdr-style: OSC 11 swallowed) — main
-        # loop exits fast — then a straggler payload lands during teardown.
+        # DA1 is already in the pipe. The OSC 11 reply is injected only after that
+        # read returns, so it lands in the 50ms drain and not in the listen buffer.
+        # A thread sleep loses that race when the query's own setup exceeds it.
         os.write(write_fd, b"\x1b[?62;22c")
 
-        import threading
+        real_read = cli_render.os.read
+        injected = False
 
-        def straggler():
-            import time
-            time.sleep(0.02)  # inside the 50ms drain window
-            os.write(write_fd, b"\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\")
+        def read_then_straggle(fd, n):
+            nonlocal injected
+            data = real_read(fd, n)
+            if not injected and b"62;22c" in data:
+                injected = True
+                os.write(write_fd, b"\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\")
+            return data
 
-        t = threading.Thread(target=straggler, daemon=True)
-        t.start()
+        monkeypatch.setattr(cli_render.os, "read", read_then_straggle)
 
         result = cli_mod._query_osc11_background()
         assert result is None  # OSC 11 was swallowed; only DA1 answered

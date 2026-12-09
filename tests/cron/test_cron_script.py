@@ -363,6 +363,8 @@ class TestRunJobScript:
             "hermes_cli._launchers.resolve_store_python", lambda repo: Path(sys.executable)
         )
         monkeypatch.setattr("pm.environments.committed_venv", lambda repo: venv)
+        # The script runs on project_python, the fixture venv's interpreter.
+        monkeypatch.setattr("pm.environments.project_python", lambda repo: venv / "bin" / "python")
         monkeypatch.delenv("PYTHONPATH", raising=False)
 
         script = cron_env / "scripts" / "probe.py"
@@ -403,9 +405,10 @@ class TestRunJobScript:
         monkeypatch.setattr(
             "hermes_cli._launchers.resolve_store_python", lambda repo: Path(sys.executable)
         )
+        # Production runs the script on project_python once a store interpreter is recorded.
         monkeypatch.setattr(
-            "pm.environments.committed_venv",
-            _broken if broken == "selection_raises" else (lambda repo: tmp_path / "gone-venv"),
+            "pm.environments.project_python",
+            _broken if broken == "selection_raises" else (lambda repo: tmp_path / "gone-venv" / "bin" / "python"),
         )
         (cron_env / "scripts" / "probe.py").write_text('print("ok")\n', encoding="utf-8")
 
@@ -417,15 +420,17 @@ class TestRunJobScript:
     def test_posix_uncommitted_store_uses_gateway_interpreter_not_repo_venv(
         self, cron_env, tmp_path, monkeypatch
     ):
-        """No committed PM environment: the script runs on the gateway interpreter.
-
-        ``selected_venv`` would answer the leftover ``<repo>/venv`` — a pre-PM tree,
-        often a different Python than the process running the gateway. That path is
-        not a selection, even when a store Python is recorded.
+        """A recorded store interpreter selects ``project_python``: the pre-PM venv's own
+        interpreter, not the gateway process, and lazy installs stay off for that child.
         """
         stale = tmp_path / "repo-venv" / "bin" / "python"
         stale.parent.mkdir(parents=True)
-        stale.write_text("#!/bin/sh\nprintf '%s\\n' stale 'LAZY=1'\n", encoding="utf-8")
+        stale.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$0\"\n"
+            "printf 'LAZY=%s\\n' \"${HERMES_DISABLE_LAZY_INSTALLS-}\"\n",
+            encoding="utf-8",
+        )
         stale.chmod(0o755)
 
         monkeypatch.setattr(
@@ -451,8 +456,8 @@ class TestRunJobScript:
         success, output = _run_job_script("probe.py")
         assert success is True, output
         executable, lazy = output.splitlines()
-        assert Path(executable).resolve() == Path(sys.executable).resolve()
-        assert lazy == "LAZY="
+        assert Path(executable).resolve() == stale.resolve()
+        assert lazy == "LAZY=1"
 
     def test_emoji_stdout_round_trips_through_script_capture(self, cron_env):
         """Emoji in script stdout must reach the caller intact (#42384).

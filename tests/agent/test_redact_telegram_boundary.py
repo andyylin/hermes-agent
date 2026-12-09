@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from agent.redact import redact_for_egress, redact_sensitive_text, redact_terminal_output
+from tests.fixtures.linear_time import assert_linear
 
 
 def _redact(payload, mode):
@@ -54,12 +55,14 @@ def test_encoded_identifier_character_is_not_a_credential_boundary(left, bot_pre
 
 @pytest.mark.parametrize("left", [r"\n", r"\u0020", "%0A"])
 def test_encoded_boundary_long_digit_run_completes_fast(left):
-    import time
-
-    payload = "dump: " + left + "0" * 100_000 + "\n"
-    start = time.perf_counter()
-    assert redact_sensitive_text(payload, force=True) == payload
-    assert time.perf_counter() - start < 2.0
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    n = 100_000
+    payload = "dump: " + left + "0" * n + "\n"
+    assert assert_linear(
+        lambda text: redact_sensitive_text(text, force=True),
+        lambda length: "dump: " + left + "0" * length + "\n",
+        n,
+    ) == payload
 
 
 def test_repr_message_masks_token_without_rewriting_representation():

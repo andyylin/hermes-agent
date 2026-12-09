@@ -3,6 +3,7 @@
 import pytest
 
 from agent.redact import redact_for_egress, redact_sensitive_text, redact_terminal_output
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.fixture(autouse=True)
@@ -91,19 +92,16 @@ def test_spaced_equality_comparison_unchanged():
     assert redact_sensitive_text(text) == text
 
 
-@pytest.mark.parametrize("text", [
-    "password" * 1500 + "." * 1500 + " = ",  # `[..]*NAME[..]*` keys backtracked per start offset
-    "a." + "password" * 6000 + " = ",
-    "  5|" + "password" * 6000 + " = ",
-    "api key." * 10000 + " = ",  # a key starting after every joined ``api `` rescanned the run
-    "password" * 12000 + '. = "hunter2"',  # a valid value reaches the bare-key keyword check
+@pytest.mark.parametrize("build, n", [
+    (lambda n: "password" * n + "." * n + " = ", 1500),  # `[..]*NAME[..]*` keys backtracked per start offset
+    (lambda n: "a." + "password" * n + " = ", 6000),
+    (lambda n: "  5|" + "password" * n + " = ", 6000),
+    (lambda n: "api key." * n + " = ", 10000),  # a key starting after every joined ``api `` rescanned the run
+    (lambda n: "password" * n + '. = "hunter2"', 12000),  # a valid value reaches the bare-key keyword check
 ], ids=["dotted-run", "dotted-prefix", "anchored-gutter", "dotted-api-key-joins", "bare-key-check"])
-def test_spaced_pass_linear_on_long_keyword_runs(text):
-    import time
-
+def test_spaced_pass_linear_on_long_keyword_runs(build, n):
     from agent.redact import _mask_token
     from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 
-    start = time.perf_counter()
-    redact_spaced_cfg_assignments(text, _mask_token)
-    assert time.perf_counter() - start < 2.0
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(lambda text: redact_spaced_cfg_assignments(text, _mask_token), build, n)

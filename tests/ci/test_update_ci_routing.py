@@ -125,7 +125,7 @@ def _inputs_for(called: str, given: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_workflow(rel: str, *, inputs: dict[str, Any], detect: dict[str, Any] | None = None,
-                  event_name: str = "pull_request") -> dict:
+                  event_name: str = "pull_request", repository: str = "") -> dict:
     """Which jobs of ``rel`` run on ``event_name``, recursing into called workflows.
 
     Returns ``{job: {"inputs": ..., "jobs": <child result>}}`` for every job that runs.
@@ -153,7 +153,7 @@ def _run_workflow(rel: str, *, inputs: dict[str, Any], detect: dict[str, Any] | 
             all_ran = all(n in ran for n in needs)
             ctx = {
                 "inputs": inputs,
-                "github": {"event_name": event_name, "ref_type": "branch"},
+                "github": {"event_name": event_name, "ref_type": "branch", "repository": repository},
                 "needs": {n: {"outputs": (ran.get(n) or {}).get("outputs", {}),
                               "result": "success" if n in ran else "skipped"} for n in needs},
                 "__status__": {"always": True, "success": all_ran, "failure": False, "cancelled": False},
@@ -176,7 +176,8 @@ def _run_workflow(rel: str, *, inputs: dict[str, Any], detect: dict[str, Any] | 
                 called = uses[2:]
                 given = {k: gha.render(v, ctx) for k, v in (body.get("with") or {}).items()}
                 entry["inputs"] = _inputs_for(called, given)
-                entry["jobs"] = _run_workflow(called, inputs=entry["inputs"], event_name=event_name)
+                entry["jobs"] = _run_workflow(
+                    called, inputs=entry["inputs"], event_name=event_name, repository=repository)
             ran[name] = entry
         assert progressed, f"{rel}: unresolvable needs among {pending}"
     return ran
@@ -203,7 +204,10 @@ def _selected_test_files(node: dict, name: str, *, windows_only: bool = False) -
     if "shard" in matrix:
         cells = [{"shard": s} for s in gha.render(matrix["shard"], ctx)]
     else:
-        cells = matrix.get("include", [{}])
+        include = matrix.get("include", [{}])
+        if isinstance(include, str):
+            include = gha.render(include, ctx)
+        cells = include if isinstance(include, list) else [{}]
     if windows_only:
         cells = [cell for cell in cells if cell.get("marker") == "windows"]
     assert cells, f"{name}: empty matrix"
@@ -876,10 +880,11 @@ def test_run_tests_forwards_the_strict_switch():
 
 
 def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release():
+    upstream = "NousResearch/hermes-agent"
     pr_plain = _run_workflow(
         ".github/workflows/ci.yaml", inputs={},
         detect=_detect_outputs(cc.classify(["agent/x.py"]), "pull_request"),
-        event_name="pull_request",
+        event_name="pull_request", repository=upstream,
     )
     assert _reached(pr_plain, "tests-os", "os-tests") is not None
     assert _reached(pr_plain, "tests-os", "os-tests-win-arm64") is None
@@ -887,20 +892,28 @@ def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release()
     pr_arm64 = _run_workflow(
         ".github/workflows/ci.yaml", inputs={},
         detect=_detect_outputs(cc.classify(["pm/packages.py"]), "pull_request"),
-        event_name="pull_request",
+        event_name="pull_request", repository=upstream,
     )
     assert _reached(pr_arm64, "tests-os", "os-tests-win-arm64") is not None
+
+    # windows-latest-16-core-arm is not a free runner. A fork must not queue the job.
+    fork = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["pm/packages.py"]), "pull_request"),
+        event_name="pull_request", repository="andyylin/hermes-agent",
+    )
+    assert _reached(fork, "tests-os", "os-tests-win-arm64") is None
 
     push_main = _run_workflow(
         ".github/workflows/ci.yaml", inputs={},
         detect=_detect_outputs(cc.classify([]), "push"),
-        event_name="push",
+        event_name="push", repository=upstream,
     )
     assert _reached(push_main, "tests-os", "os-tests-win-arm64") is not None
 
     release_run = _run_workflow(
         ".github/workflows/ci.yaml", inputs={"release": True},
         detect=_detect_outputs(cc.classify(["agent/x.py"]), "workflow_dispatch", {"release": True}),
-        event_name="workflow_dispatch",
+        event_name="workflow_dispatch", repository=upstream,
     )
     assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None

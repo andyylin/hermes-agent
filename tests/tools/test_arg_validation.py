@@ -5,7 +5,7 @@ import json
 from tools.calls import handle_function_call
 from tools.registry import registry
 
-_SKILL = "---\nname: flat-shape-skill\ndescription: Use when probing. Does nothing.\n---\n# Probe\nbody\n"
+_SKILL = "---\nname: flat-shape-skill\ndescription: Use when probing. Not for real work.\n---\n# Probe\nbody\n"
 
 
 def test_missing_required_argument_is_refused_before_the_handler_runs(monkeypatch, tmp_path):

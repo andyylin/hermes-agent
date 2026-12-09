@@ -32,7 +32,7 @@ v1.0.0 upgrade notes that touch this host: legacy body-only
 `X-Webhook-Signature` webhook deliveries are rejected with 401 (senders must
 use `X-Webhook-Signature-V2` + `X-Webhook-Timestamp`); Feishu, Weixin, QQ Bot,
 DingTalk, WeCom and Yuanbao left core as plugins; `hermes_state` / `SessionDB`
-are a warn-once stand-in until v0.27.0; `/reload-mcp` and `/reload-skills` are
+are a warn-once stand-in until v2.0.0; `/reload-mcp` and `/reload-skills` are
 now `/reload mcp` and `/reload skills`; `dashboard.sessions` defaults to
 `gateway`.
 

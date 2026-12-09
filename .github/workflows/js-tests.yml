@@ -150,7 +150,25 @@ jobs:
               echo "base=" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "base=" >> "$GITHUB_OUTPUT"
+            # pull_request checks out a synthetic merge whose first parent is
+            # the base branch, so an empty base (HEAD^1) is the PR diff.
+            # A merge commit tested on dispatch or push (the v1.0.0 import)
+            # has the previous fork tip as HEAD^1, and that diff is the whole
+            # imported tree. Compare that merge to its second parent so
+            # warnings that already existed on the imported history are not new.
+            second=""
+            if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+              mapfile -t parents < <(git rev-list --parents -n 1 HEAD | tr ' ' '\n' | tail -n +2)
+              if [ "${#parents[@]}" -ge 2 ]; then
+                second="${parents[1]}"
+                git cat-file -e "${second}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$second" || second=""
+              fi
+            fi
+            if [ -n "$second" ]; then
+              echo "base=${second}" >> "$GITHUB_OUTPUT"
+            else
+              echo "base=" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       # Every check runs at the same time. The step fails only after all of

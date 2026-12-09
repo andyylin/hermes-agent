@@ -12,6 +12,7 @@ The pre-change approval keys of all git rules are pinned in ``test_approval_git_
 import pytest
 
 from approval.gate import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 
 
 class TestGitForcePushDetected:
@@ -120,8 +121,9 @@ class TestGitForcePushScope:
 @pytest.mark.parametrize("unit", [">&", "&>", ">|", "'a' ", '"a" ', "'", '"', "\\", "-c "])
 def test_a_run_inside_the_push_segment_does_not_backtrack_exponentially(unit):
     """Overlapping push-argument alternatives used to re-split a `>&>&...` run 2**n ways."""
-    import time
-
-    start = time.monotonic()
-    assert detect_dangerous_command("git push origin main " + unit * 200) == (False, None, None)
-    assert time.monotonic() - start < 2
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert assert_linear(
+        detect_dangerous_command,
+        lambda n: "git push origin main " + unit * n,
+        200,
+    ) == (False, None, None)

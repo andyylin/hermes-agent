@@ -541,13 +541,17 @@ class SlowConnection:
     and chains to that handler when it does."""
     def __init__(self, conn):
         self._conn = conn
-        self.set_progress_handler(None, 0)
     def __getattr__(self, name):
         return getattr(self._conn, name)
     def set_progress_handler(self, handler, n):
         def slow():
+            # Once the budget handler interrupts, return immediately. Sleeping
+            # after that holds gateway.lock past the boot wait on a slow runner.
+            decision = handler() if handler is not None else 0
+            if decision:
+                return decision
             time.sleep(0.01)
-            return handler() if handler is not None else 0
+            return 0
         return self._conn.set_progress_handler(slow, 5)
     def close(self):
         return self._conn.close()

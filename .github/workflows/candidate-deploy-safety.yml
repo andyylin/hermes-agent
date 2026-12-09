@@ -191,7 +191,10 @@ jobs:
 
   dependency-review:
     name: dependency review
-    if: github.event_name == 'pull_request'
+    # The dependency-review action returns "not supported on this repository"
+    # when the fork's dependency graph is off. That is a repo setting; this
+    # workflow does not change it. Upstream still runs the probe and the action.
+    if: github.event_name == 'pull_request' && github.repository == 'NousResearch/hermes-agent'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -229,7 +232,9 @@ jobs:
 
   candidate-dependency-review:
     name: dependency review (freeze to target)
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'cursor/v0230-deploy-safety-7fa2'
+    # Same fork limitation as dependency-review: the action cannot run here,
+    # and this dispatch job has no graph probe of its own.
+    if: github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'workflow_dispatch' || github.head_ref == 'cursor/v0230-deploy-safety-7fa2')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

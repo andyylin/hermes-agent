@@ -80,9 +80,12 @@ def source_launch(tmp_path, monkeypatch, isolated_python):
 
     # Acquisition uses the real host interpreter; publish its installed fact
     # through PM too. Unrecorded store bytes are deliberately not launchable.
+    from pm.lock import Lockfile
+    from pm.registry import get_package
     from pm.store import current_target, tree_digest
 
     store = paths.store_root()
+    target = current_target()
     entry = store / "python-test"
     store_python = entry / "bin" / "python3"
     store_python.parent.mkdir(parents=True)
@@ -90,8 +93,23 @@ def source_launch(tmp_path, monkeypatch, isolated_python):
     store_python.symlink_to(sys._base_executable)
     Facts(paths.facts_path()).record(
         "python", "test", entry.name, {"PATH": [str(store_python.parent)]}, store,
-        target=current_target(), digest=tree_digest(entry),
+        target=target, digest=tree_digest(entry),
     )
+    # The locked default closure must publish something. An empty lock is refused
+    # before uv sync; ffmpeg is required, already staged, and verifies without a download.
+    ffmpeg = get_package("ffmpeg")
+    ff_entry = store / "ffmpeg-test"
+    binary = ffmpeg.binary(ff_entry, target)
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    Facts(paths.facts_path()).record(
+        "ffmpeg", "test", ff_entry.name, ffmpeg.env(ff_entry, target), store,
+        target=target, digest=tree_digest(ff_entry),
+    )
+    tool_lock = Lockfile(paths.lockfile_path())
+    tool_lock.set_pin("ffmpeg", "test", {})
+    tool_lock.save()
     return root, store_python, command
 
 

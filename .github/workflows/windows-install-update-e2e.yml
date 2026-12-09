@@ -92,7 +92,9 @@ jobs:
     # Measured over two dispatches each: the longest job (test_crash_cells.py) took 16.1-17.8 min
     # on 8 vCPU, 16.6-18.2 on 4 vCPU, and 20.4 on 2 vCPU, where its mid-git-bootstrap kill cell
     # also missed its window. One journey per runner needs no more than 4 vCPU.
-    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-windows-2025' || 'ubuntu-24.04' }}"
+    # The fork has no Blacksmith pool. ubuntu-24.04 ran these Windows journeys
+    # and failed every one of them. windows-latest is the free hosted label.
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-windows-2025' || 'windows-latest' }}"
     timeout-minutes: 45
     strategy:
       fail-fast: false

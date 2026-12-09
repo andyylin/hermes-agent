@@ -38,9 +38,8 @@ def owned_mattermost_token(home: Optional[Path] = None) -> str:
     env_token = (load_env_file(resolved / ".env").get(MATTERMOST_TOKEN) or "").strip()
     if env_token:
         return env_token
-    from hermes_cli.env_loader import get_secret_source_values
-    external = get_secret_source_values(resolved)
-    return (external.get(profile_token_alias(resolved)) or "").strip()
+    from gateway.platforms._shared import external_secret_value
+    return external_secret_value(resolved, profile_token_alias(resolved))
 
 
 def profile_owns_mattermost_token(home: Optional[Path] = None) -> bool:

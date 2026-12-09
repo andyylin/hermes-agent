@@ -2,8 +2,6 @@
 output feeds an interpreter, and a `<<` that is not a heredoc stay visible to the hardline floor,
 and benign heredoc writes stay linear (#140704 follow-up)."""
 
-import time
-
 import pytest
 
 from approval import gate as approval, context as approval_context
@@ -12,6 +10,7 @@ from approval.detection.patterns import (
     detect_dangerous_command,
     detect_hardline_command,
 )
+from tests.fixtures.linear_time import assert_linear
 
 # Built at runtime so no literal destructive command sits in the source.
 RM_ROOT = "r" + "m -r" + "f /"
@@ -143,34 +142,35 @@ def test_ansi_c_after_inert_heredoc_is_decoded():
     assert detect_hardline_command(command)[0] is True
 
 
-def _elapsed(fn, command):
-    start = time.perf_counter()
-    fn(command)
-    return time.perf_counter() - start
+def _scan_both(command):
+    detect_dangerous_command(command)
+    detect_hardline_command(command)
 
 
 def test_long_benign_heredoc_write_is_linear():
-    body = "\n".join(f"line {i}: it's a plain sentence with words" for i in range(300))
-    command = f"cat > notes.md <<'EOF'\n{body}\nEOF"
+    def build(n):
+        body = "\n".join(f"line {i}: it's a plain sentence with words" for i in range(n))
+        return f"cat > notes.md <<'EOF'\n{body}\nEOF"
 
-    assert _elapsed(detect_dangerous_command, command) + _elapsed(detect_hardline_command, command) < 2
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(_scan_both, build, 300)
 
 
 def test_unterminated_heredoc_spam_is_linear():
-    command = "cat <<EOF\n" * 200
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(_scan_both, lambda n: "cat <<EOF\n" * n, 200)
 
-    assert _elapsed(detect_dangerous_command, command) + _elapsed(detect_hardline_command, command) < 2
 
-
-@pytest.mark.parametrize("command", [
-    "curl -o f " * 7111 + "\nz",
-    "curl -o f;" * 6400,
-    "curl -O " + "https://e.x/f " * 6000 + "\nf",
-    "curl -O https://e.x/f;" * 4000,
-    "curl -o f x" + ";bash -o pipefail g" * 8000,
+@pytest.mark.parametrize("build, n", [
+    (lambda n: "curl -o f " * n + "\nz", 7111),
+    (lambda n: "curl -o f;" * n, 6400),
+    (lambda n: "curl -O " + "https://e.x/f " * n + "\nf", 6000),
+    (lambda n: "curl -O https://e.x/f;" * n, 4000),
+    (lambda n: "curl -o f x" + ";bash -o pipefail g" * n, 8000),
 ])
-def test_download_then_run_rule_is_linear(command):
+def test_download_then_run_rule_is_linear(build, n):
     # The whole detector is already ~1 s on these on main (other rules); time the new rule alone.
     rule = next(rx for rx, desc in DANGEROUS_PATTERNS_COMPILED if desc == "execute a just-downloaded file")
 
-    assert _elapsed(rule.search, command) < 2
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(rule.search, build, n)

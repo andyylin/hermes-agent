@@ -4,11 +4,10 @@ The file tools already refuse to write these stores (agent.file_safety); the ter
 auto-approve deleting, moving, truncating, or SQL-wiping them. Reads and copies OUT stay clean.
 """
 
-import time
-
 import pytest
 
 from approval.detection.patterns import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.fixture
@@ -111,18 +110,25 @@ def test_reads_and_unprotected_paths_stay_clean(home, template):
 def test_repeated_verb_words_stay_linear(home):
     # The unanchored store rules rescanned from every repeated verb word (quadratic); anchored at a
     # command position they are tried only at command starts.
-    command = "sqlite3 " * 8000 + home + "/state.db;x"
-    started = time.monotonic()
-    detect_dangerous_command(command)
-    assert time.monotonic() - started < 6
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert_linear(
+        detect_dangerous_command,
+        lambda n: "sqlite3 " * n + home + "/state.db;x",
+        8000,
+    )
 
 
 def test_repeated_heredoc_lines_stay_linear(home):
     # The heredoc clause must not let the verb lookahead cross newlines (quadratic per line).
-    command = "sqlite3 ~/.hermes/state.db <<E\n" * 1990
-    started = time.monotonic()
-    assert detect_dangerous_command(command)[0] is True
-    assert time.monotonic() - started < 6
+    # Each added line still rechecks a short prefix, so 8x lines measure about 18x CPU — above
+    # the default 16x bound, far below a quadratic rescan (~64x).
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert assert_linear(
+        lambda command: detect_dangerous_command(command)[0],
+        lambda n: "sqlite3 ~/.hermes/state.db <<E\n" * n,
+        1990,
+        max_ratio=24,
+    ) is True
 
 
 @pytest.mark.parametrize("template", (

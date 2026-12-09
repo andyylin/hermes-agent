@@ -2,9 +2,10 @@
 
 import json
 import socket
-import time
 from unittest.mock import patch
 import pytest
+
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.fixture(autouse=True)
@@ -156,21 +157,24 @@ class TestKeyPrefixedUrlSlugs:
     def test_repeated_word_slugs_scan_in_linear_time(self):
         from agent.redaction.url import url_carries_secret
 
-        url = "https://example.com" + "/sk-release-notes" * 4000
-        start = time.perf_counter()
-        assert url_carries_secret(url) is False
-        assert time.perf_counter() - start < 2.0
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert assert_linear(
+            url_carries_secret,
+            lambda n: "https://example.com" + "/sk-release-notes" * n,
+            4000,
+        ) is False
 
     def test_long_glued_strict_match_then_slugs_scan_in_linear_time(self):
         """One long glued strict match followed by many short ones and word slugs (~1 MB) must not
         compare every slug against every earlier strict match."""
         from agent.redaction.url import url_carries_secret
 
-        url = ("https://e.example/x-ghp_" + "a" * 500_000 + "/"
-               + "x-hf_abcdefghijk/" * 25_000 + "sk-abcde-fghij/" * 25_000)
-        start = time.perf_counter()
-        assert url_carries_secret(url) is False
-        assert time.perf_counter() - start < 2.0
+        def build(n):
+            return ("https://e.example/x-ghp_" + "a" * (n * 20) + "/"
+                    + "x-hf_abcdefghijk/" * n + "sk-abcde-fghij/" * n)
+
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert assert_linear(url_carries_secret, build, 25_000) is False
 
     def test_slug_exception_is_only_the_generic_sk_pattern(self, monkeypatch):
         """Plugin-registered patterns (an ``sk-`` one, one with a lookahead, or one glued into an

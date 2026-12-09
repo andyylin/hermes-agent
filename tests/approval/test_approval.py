@@ -16,6 +16,7 @@ from approval.gate import approve_session, detect_dangerous_command, detect_hard
 from approval.context import _get_approval_mode
 from approval.context import _normalize_approval_mode
 from approval.smart import _smart_approve
+from tests.fixtures.linear_time import assert_linear
 
 
 class TestPackageManagerUninstallApproval:
@@ -1211,12 +1212,14 @@ class TestQuotedCommandWordVariants:
     detection variant per word made both detection passes O(words * len) and stalled the gateway."""
 
     def test_many_quoted_command_words_stay_bounded_in_both_passes(self):
-        cmd = "\n".join(f'"key{i}": "line {i} with some text"' for i in range(460))
-        start = time.monotonic()
-        assert detect_hardline_command(cmd) == (False, None)
-        assert detect_dangerous_command(cmd) == (False, None, None)
-        elapsed = time.monotonic() - start
-        assert elapsed < 5.0, f"detection took {elapsed:.2f}s for a {len(cmd)}-char command"
+        def build(n):
+            return "\n".join(f'"key{i}": "line {i} with some text"' for i in range(n))
+
+        def scan(cmd):
+            return detect_hardline_command(cmd), detect_dangerous_command(cmd)
+
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert assert_linear(scan, build, 460) == ((False, None), (False, None, None))
 
     def test_obfuscated_command_words_still_detected_when_merged_into_one_variant(self):
         cmd = 'echo "one"; $(echo rm) -rf ~/.ssh; echo "two"; r\'\'m -rf ~/.gnupg'

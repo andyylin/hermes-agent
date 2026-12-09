@@ -76,7 +76,13 @@ def _first_salt(home):
 @pytest.mark.platforms("any")  # Windows publishes with a no-clobber rename, POSIX under a flock
 @pytest.mark.parametrize("first_use_of", [_first_room_secret, _first_salt])
 def test_concurrent_first_use_without_os_link_agrees_on_one_secret(first_use_of, tmp_path, monkeypatch):
-    """Racing first users never read a partial secret or salt and all end up with the same one."""
+    """Racing first users never read a partial secret or salt and all end up with the same one.
+
+    On Windows a lost exclusive rename of a winner another thread already has open is
+    ``PermissionError`` (access denied), not ``FileExistsError``. That is the same
+    link-unavailable race as a missing ``os.link``: the publisher reads the winner, and
+    every caller still observes that one secret.
+    """
     monkeypatch.delattr(os, "link", raising=False)
     for name in ("fdopen", "replace", "rename"):
         monkeypatch.setattr(os, name, _slowed(getattr(os, name)))

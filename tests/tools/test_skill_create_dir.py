@@ -38,7 +38,7 @@ def _write_config(home: Path, body: str):
 def _skill_md(name: str) -> str:
     return (
         f"---\nname: {name}\n"
-        f"description: Use when testing create dir routing. One-line behavior.\n"
+        f"description: Create-dir routing. Not for unrelated tasks.\n"
         f"---\n\n# {name}\n\nBody.\n"
     )
 

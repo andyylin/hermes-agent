@@ -6,11 +6,10 @@ ends in a `git` word (`--git-dir=<repo>/.git`, `-C ~/git`) used to end the optio
 anchored at the command position (the unattended default-branch push) never saw the push.
 """
 
-import time
-
 import pytest
 
 from approval.gate import detect_dangerous_command
+from tests.fixtures.linear_time import assert_linear
 from approval.detection.remote_vcs import detect_remote_writes
 
 REPO = "/home/user/scratch/repo"
@@ -66,13 +65,18 @@ def test_a_push_argument_ending_in_git_does_not_hide_a_later_force_flag():
 
 def test_options_ending_in_git_are_read_in_linear_time():
     """Each inner `git` word starts its own search; every search must stop within a few words."""
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    def quiet_log(command):
+        return detect_dangerous_command(command)[0] or bool(detect_remote_writes(command))
+
     units = ["-C a/git ", "-c git ", f"--git-dir={REPO}/.git ", "--opt a/.git -q ", "-C a/git -c a -c a "]
-    start = time.monotonic()
     for unit in units:
-        run = unit * (3900 // len(unit))
-        assert not detect_dangerous_command(f"git {run}log")[0], unit
-        assert detect_remote_writes(f"git {run}log") == [], unit
+        n = 3900 // len(unit)
+        assert assert_linear(quiet_log, lambda n, unit=unit: f"git {unit * n}log", n) is False, unit
     for unit in ("/a/git -o /b/git push ", "x.git -o y.git -q push "):
-        run = unit * (3900 // len(unit))
-        assert not detect_dangerous_command(f"git push {run}feature")[0], unit
-    assert time.monotonic() - start < 3
+        n = 3900 // len(unit)
+        assert assert_linear(
+            lambda command: detect_dangerous_command(command)[0],
+            lambda n, unit=unit: f"git push {unit * n}feature",
+            n,
+        ) is False, unit

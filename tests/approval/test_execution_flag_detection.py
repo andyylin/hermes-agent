@@ -7,6 +7,7 @@ import time
 import pytest
 
 from approval.gate import detect_dangerous_command, detect_hardline_command
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.mark.parametrize(
@@ -233,12 +234,9 @@ def _time_benign_segments(count):
 def test_max_accepted_separator_free_input_is_fast():
     from approval.detection.patterns import _MAX_SEPARATOR_FREE_COMMAND_CHARS
 
-    command = "x" * _MAX_SEPARATOR_FREE_COMMAND_CHARS
-    started = time.perf_counter()
-    result = detect_dangerous_command(command)
-    elapsed = time.perf_counter() - started
-
-    assert result == (False, None, None)
-    # Loose bound: catches the O(n^2)/backtracking regression class without
-    # flaking on CI scheduler stalls (see comment above).
-    assert elapsed < 2.0, f"max accepted token took {elapsed:.3f}s"
+    # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+    assert assert_linear(
+        detect_dangerous_command,
+        lambda n: "x" * n,
+        _MAX_SEPARATOR_FREE_COMMAND_CHARS,
+    ) == (False, None, None)
