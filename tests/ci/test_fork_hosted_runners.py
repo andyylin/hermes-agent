@@ -150,11 +150,35 @@ def test_job_level_if_does_not_read_matrix():
     assert offenders == []
 
 
+def _pull_request_any(doc: dict) -> bool:
+    return "pull_request" in _on(doc)
+
+
+def _path_filtered_pr() -> list[Path]:
+    """PR workflows behind a ``paths`` filter: they run only when those files change."""
+    reachable = set(_reachable())
+    return [path for path in sorted(_WORKFLOWS.glob("*.yml")) + sorted(_WORKFLOWS.glob("*.yaml"))
+            if path not in reachable and _pull_request_any(_yaml(path))]
+
+
 def test_fork_pr_runners_are_free_hosted_labels():
     """This fork keeps NousResearch's labels and resolves its own to free runners."""
+    _assert_free_on_fork(_reachable())
+
+
+def test_path_filtered_pr_runners_are_free_hosted_labels():
+    """A tag merge touches every path filter, so those jobs must also start on this fork.
+
+    The v1.0.2 merge PR (#86) left ``Cold Windows SDK`` queued forever on
+    ``blacksmith-4vcpu-windows-2025`` and ``windows-latest-32-arm-core``.
+    """
+    _assert_free_on_fork(_path_filtered_pr())
+
+
+def _assert_free_on_fork(paths: list[Path]) -> None:
     paid_on_fork = []
     rewritten_upstream = []
-    for path in _reachable():
+    for path in paths:
         for name, job in _yaml(path)["jobs"].items():
             runs_on = job.get("runs-on")
             if not isinstance(runs_on, str):
