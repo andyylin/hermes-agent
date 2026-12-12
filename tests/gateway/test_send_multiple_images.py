@@ -417,6 +417,8 @@ class TestMattermostMultiImage:
         payload = adapter._api_post.await_args.args[1]
         assert payload["channel_id"] == "channel123"
         assert len(payload["file_ids"]) == 3
+        # No config on this stub: the final-reply mention stays off and the post still lands.
+        assert payload["props"]["disable_mentions"] is True
 
 
 # ---------------------------------------------------------------------------

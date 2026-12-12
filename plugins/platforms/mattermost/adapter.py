@@ -183,14 +183,26 @@ class MattermostAdapter(BasePlatformAdapter):
         """
         return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
 
+    def _config_extra(self) -> dict:
+        """YAML extra, or {} when ``__init__`` never ran.
+
+        Multi-image tests build the adapter with ``object.__new__`` and no ``config``.
+        This check runs on every post; a missing config is the feature left off, and
+        must not raise into the per-image fallback.
+        """
+        config = getattr(self, "config", None)
+        extra = getattr(config, "extra", None)
+        return extra if isinstance(extra, dict) else {}
+
     def _configured_final_reply_mention(self) -> str:
         raw = _extra_or_secret(
-            self.config.extra, "final_reply_mention", "MATTERMOST_FINAL_REPLY_MENTION", "")
+            self._config_extra(), "final_reply_mention",
+            "MATTERMOST_FINAL_REPLY_MENTION", "")
         return _normalize_mention(raw)
 
     def _final_reply_mention_excluded(self, chat_id: str) -> bool:
         raw = _extra_or_secret(
-            self.config.extra, "final_reply_mention_exclude_channels",
+            self._config_extra(), "final_reply_mention_exclude_channels",
             "MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS", "", blank_is_unset=False)
         if raw in ("", None):
             return False
