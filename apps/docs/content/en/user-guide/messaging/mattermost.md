@@ -237,6 +237,26 @@ To find a channel ID in Mattermost: open the channel, click the channel name hea
 
 When the bot is `@mentioned`, the mention is automatically stripped from the message before processing.
 
+## Final-reply mention
+
+By default every Mattermost post is sent with mentions disabled, so a channel set to **Mentions only** stays quiet for the whole turn — including the answer. Opt in to `@mention` one user on the **final reply only** (channels and threads). Progress, tool, and interim posts, edits of existing posts, direct messages, cron deliveries, and system posts stay mention-free. Direct messages are skipped because a DM already notifies.
+
+```yaml
+mattermost:
+  final_reply_mention: "@yourname"   # a missing leading @ is added; unset = off
+  final_reply_mention_exclude_channels:
+    - "channel_id_to_skip"            # these channel IDs never get the mention
+```
+
+Or via environment variables (env wins over YAML; the exclude list is comma-separated):
+
+```bash
+MATTERMOST_FINAL_REPLY_MENTION=@yourname
+MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS=channel_id_to_skip,another_channel_id
+```
+
+`mattermost.final_reply_mention` and `mattermost.final_reply_mention_exclude_channels` default to empty. While they are unset, posts are byte-for-byte the same as before.
+
 ## Channel allowlist (`allowed_channels`)
 
 Restrict the bot to a fixed set of Mattermost channels. When set, the bot **only** responds in channels whose ID appears in the list — messages from any other channel are silently ignored, even if the bot is `@mentioned`.
