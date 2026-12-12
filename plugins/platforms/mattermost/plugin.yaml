@@ -35,6 +35,14 @@ optional_env:
     description: "How replies are sent: 'thread' (nested) or 'off' (flat). Default: off."
     prompt: "Reply mode (thread|off)"
     password: false
+  - name: MATTERMOST_FINAL_REPLY_MENTION
+    description: "Opt-in @username prepended only on the final channel/thread reply. Unset disables it."
+    prompt: "Final-reply mention (e.g. @yourname, blank to skip)"
+    password: false
+  - name: MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS
+    description: "Comma-separated channel IDs that never get the final-reply mention."
+    prompt: "Channels excluded from the final-reply mention (comma-separated)"
+    password: false
   - name: MATTERMOST_REQUIRE_MENTION
     description: "Require @bot mention in channels (default true). Set false for free-response everywhere."
     prompt: "Require @mention? (true/false)"

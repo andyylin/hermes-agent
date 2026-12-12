@@ -516,6 +516,8 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `MATTERMOST_REQUIRE_MENTION` | Require `@mention` in channels (default: `true`). Set to `false` to respond to all messages. |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | Comma-separated channel IDs where bot responds without `@mention` |
 | `MATTERMOST_REPLY_MODE` | Reply style: `thread` (threaded replies) or `off` (flat messages, default) |
+| `MATTERMOST_FINAL_REPLY_MENTION` | Opt-in `@username` prepended only on the final channel/thread reply. A missing `@` is added. Unset = off. |
+| `MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS` | Comma-separated channel IDs that never get `MATTERMOST_FINAL_REPLY_MENTION`. |
 | `MATRIX_HOMESERVER` | Matrix homeserver URL (e.g. `https://matrix.org`) |
 | `MATRIX_ACCESS_TOKEN` | Matrix access token for bot authentication |
 | `MATRIX_USER_ID` | Matrix user ID (e.g. `@hermes:matrix.org`) — required for password login, optional with access token |

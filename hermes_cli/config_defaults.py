@@ -1588,8 +1588,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mattermost": {
         "require_mention": True,  # require @mention to respond in channels
         "free_response_channels": "",  # comma-separated channel IDs answered without mention
-        "allowed_channels": "",  # if set, ONLY respond in these channel IDs (whitelist)
-        "channel_prompts": {},  # per-channel ephemeral system prompts
+        "allowed_channels": "", "channel_prompts": {},  # whitelist; per-channel prompts
+        "final_reply_mention": "", "final_reply_mention_exclude_channels": "",
     },
 
     "matrix": {

@@ -331,6 +331,230 @@ class TestMattermostInterimProgress:
 
 
 # ---------------------------------------------------------------------------
+# Opt-in @mention on the final channel/thread reply only
+# ---------------------------------------------------------------------------
+
+def _mention_adapter(mention="@andy", exclude=None):
+    """Adapter with final_reply_mention set. mention=None leaves the key unset."""
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+    extra = {"url": "https://mm.example.com"}
+    if mention is not None:
+        extra["final_reply_mention"] = mention
+    if exclude is not None:
+        extra["final_reply_mention_exclude_channels"] = exclude
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="test-token", extra=extra))
+    adapter.get_chat_info = AsyncMock(return_value={"name": "ops", "type": "channel"})
+    adapter._api_post = AsyncMock(return_value={"id": "post1"})
+    return adapter
+
+
+def _posted_payload(adapter):
+    return adapter._api_post.call_args[0][1]
+
+
+class TestMattermostFinalReplyMention:
+    def setup_method(self):
+        self.adapter = _mention_adapter()
+
+    @pytest.mark.asyncio
+    async def test_final_notify_post_mentions_and_allows_notifications(self):
+        result = await self.adapter.send(
+            "channel_1", "Final answer body", metadata={"notify": True})
+
+        assert result.success is True
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "@andy Final answer body"
+        assert "props" not in payload
+        assert "disable_mentions" not in payload
+
+    @pytest.mark.asyncio
+    async def test_thread_final_reply_mentions(self):
+        self.adapter._reply_mode = "thread"
+        self.adapter._api_get = AsyncMock(return_value={"id": "root_post", "root_id": ""})
+
+        await self.adapter.send(
+            "channel_1", "Final answer body", reply_to="root_post",
+            metadata={"notify": True, "thread_id": "root_post"})
+
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "@andy Final answer body"
+        assert payload["root_id"] == "root_post"
+        assert "props" not in payload
+
+    @pytest.mark.asyncio
+    async def test_progress_stays_mention_free(self):
+        await self.adapter.send(
+            "channel_1", "⚙️ terminal...",
+            metadata={"_interim_send": True, "thread_id": "root_post"})
+
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "⚙️ terminal..."
+        assert payload["props"]["disable_mentions"] is True
+        self.adapter.get_chat_info.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_progress_with_notify_still_stays_mention_free(self):
+        await self.adapter.send(
+            "channel_1", "⚙️ terminal...",
+            metadata={"notify": True, "_interim_send": True})
+
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "⚙️ terminal..."
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_edit_stays_mention_free(self):
+        self.adapter._api = AsyncMock(return_value={"id": "post1"})
+
+        result = await self.adapter.edit_message(
+            "channel_1", "post1", "Final answer body", finalize=True)
+
+        assert result.success is True
+        payload = self.adapter._api.call_args[0][2]
+        assert payload["message"] == "Final answer body"
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_dm_stays_mention_free(self):
+        self.adapter.get_chat_info = AsyncMock(return_value={"name": "dm", "type": "dm"})
+
+        await self.adapter.send("dm_1", "Final answer body", metadata={"notify": True})
+
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "Final answer body"
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_cached_dm_stays_mention_free_without_lookup(self):
+        self.adapter._channel_types["dm_1"] = "dm"
+
+        await self.adapter.send("dm_1", "Final answer body", metadata={"notify": True})
+
+        self.adapter.get_chat_info.assert_not_called()
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "Final answer body"
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_off_when_unset(self):
+        adapter = _mention_adapter(mention=None)
+        await adapter.send("channel_1", "Hello!", metadata={"notify": True})
+
+        adapter.get_chat_info.assert_not_called()
+        payload = _posted_payload(adapter)
+        assert payload["message"] == "Hello!"
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_excluded_channel_gets_no_mention(self):
+        channel = "c965wwza8jbm3ncm1fhejz5gno"
+        adapter = _mention_adapter(exclude=[channel])
+
+        await adapter.send(channel, "Final answer body", metadata={"notify": True})
+
+        adapter.get_chat_info.assert_not_called()
+        payload = _posted_payload(adapter)
+        assert payload["message"] == "Final answer body"
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_no_double_prefix_when_text_already_starts_with_mention(self):
+        await self.adapter.send(
+            "channel_1", "@andy already mentioned", metadata={"notify": True})
+
+        payload = _posted_payload(self.adapter)
+        assert payload["message"] == "@andy already mentioned"
+        assert "props" not in payload
+
+    @pytest.mark.asyncio
+    async def test_env_mention_normalizes_missing_at(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_FINAL_REPLY_MENTION", "andy")
+        adapter = _mention_adapter(mention=None)
+
+        await adapter.send("channel_1", "Final answer body", metadata={"notify": True})
+
+        payload = _posted_payload(adapter)
+        assert payload["message"] == "@andy Final answer body"
+        assert "props" not in payload
+
+    @pytest.mark.asyncio
+    async def test_env_exclude_list_is_comma_separated(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS", "chan_a, chan_b")
+        adapter = _mention_adapter()
+
+        await adapter.send("chan_b", "Final answer body", metadata={"notify": True})
+
+        adapter.get_chat_info.assert_not_called()
+        payload = _posted_payload(adapter)
+        assert payload["message"] == "Final answer body"
+        assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_cron_and_system_posts_stay_mention_free(self):
+        await self.adapter.send(
+            "channel_1", "cron result", metadata={"notify": True, "job_id": "job-1"})
+        cron_payload = _posted_payload(self.adapter)
+        assert cron_payload["message"] == "cron result"
+        assert cron_payload["props"]["disable_mentions"] is True
+
+        await self.adapter.send(
+            "channel_1", "joined the channel",
+            metadata={"notify": True, "type": "system_join_channel"})
+        system_payload = _posted_payload(self.adapter)
+        assert system_payload["message"] == "joined the channel"
+        assert system_payload["props"]["disable_mentions"] is True
+        self.adapter.get_chat_info.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_only_the_first_chunk_mentions(self):
+        await self.adapter.send("channel_1", "word " * 2000, metadata={"notify": True})
+
+        calls = self.adapter._api_post.call_args_list
+        assert len(calls) >= 2
+        first = calls[0][0][1]
+        assert first["message"].startswith("@andy ")
+        assert "props" not in first
+        for call in calls[1:]:
+            payload = call[0][1]
+            assert not payload["message"].startswith("@andy")
+            assert payload["props"]["disable_mentions"] is True
+
+    @pytest.mark.asyncio
+    async def test_inbound_dm_is_remembered(self):
+        self.adapter._bot_user_id = "bot"
+        self.adapter.handle_message = AsyncMock()
+        post = {"id": "p1", "user_id": "user_1", "channel_id": "dm_9", "message": "hi"}
+        event = {
+            "event": "posted",
+            "data": {"post": json.dumps(post), "channel_type": "D", "sender_name": "@a"},
+        }
+
+        await self.adapter._handle_ws_event(event)
+
+        assert self.adapter._channel_types["dm_9"] == "dm"
+
+    def test_yaml_bridge_seeds_final_reply_mention(self):
+        from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+        from plugins.platforms.mattermost.adapter import _apply_yaml_config
+
+        names = (
+            "MATTERMOST_FINAL_REPLY_MENTION",
+            "MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS",
+        )
+        try:
+            seeded = _apply_yaml_config({}, {
+                "final_reply_mention": "@andy",
+                "final_reply_mention_exclude_channels": ["c965wwza8jbm3ncm1fhejz5gno"],
+            })
+            assert seeded["final_reply_mention"] == "@andy"
+            assert seeded["final_reply_mention_exclude_channels"] == ["c965wwza8jbm3ncm1fhejz5gno"]
+        finally:
+            for name in names:
+                os.environ.pop(name, None)
+                os.environ.pop(BRIDGED_ENV_MARKER_PREFIX + name, None)
+
+
+# ---------------------------------------------------------------------------
 # Typing — CRT threads need parent_id on users/me/typing
 # ---------------------------------------------------------------------------
 
