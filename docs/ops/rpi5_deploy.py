@@ -11,7 +11,7 @@ broken release cannot break the deployer. Hermes-side checks run through
 ``rpi5_deploy_probe.py`` under the committed PM interpreter.
 
 Usage (the installer renders these into systemd units):
-  rpi5_deploy.py serve --home H                  # listener (hermes-deploy.service)
+  rpi5_deploy.py serve --home H [--stop-timeout S]  # listener (hermes-deploy.service)
   rpi5_deploy.py drift --home H [--fetch]        # exit 1 on drift (hermes-deploy-drift.timer)
   rpi5_deploy.py status --home H                 # state.json summary
   rpi5_deploy.py reconcile --home H              # record runtime_sha when live matches deployed
@@ -52,9 +52,9 @@ from typing import Callable, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rpi5_deploy_engine import (
-    DeployConfig, DeployError, Deployer, Host, StateStore, deploy_lock, live_tree_problems,
-    reconcile_runtime_sha, record_deployed_problems, remediate_stale_followers, result_problems,
-    runtime_problems,
+    DeployConfig, DeployError, Deployer, Host, StateStore, apply_stop_timeout_override,
+    configured_stop_timeout, deploy_lock, live_tree_problems, reconcile_runtime_sha,
+    record_deployed_problems, remediate_stale_followers, result_problems, runtime_problems,
 )
 
 log = logging.getLogger("rpi5-deploy")
@@ -208,7 +208,9 @@ def worker(deployer: Deployer, stop: threading.Event, on_self_update: Callable[[
         deployer.wake.wait(timeout=60)
         deployer.wake.clear()
         while (result := deployer.run_pending()) is not None:
-            log.info("deploy %s: %s %s", result.sha, result.outcome, result.detail)
+            # A failed or aborted deploy is an error, not an ordinary info line.
+            report = log.info if result.ok else log.error
+            report("deploy %s: %s %s", result.sha, result.outcome, result.detail)
             if result.ok and result.self_update and self_test(deployer.config):
                 log.info("deployer code changed; exiting so systemd starts the new copy")
                 on_self_update()
@@ -216,6 +218,7 @@ def worker(deployer: Deployer, stop: threading.Event, on_self_update: Callable[[
 
 
 def cmd_serve(config: DeployConfig) -> int:
+    configured_stop_timeout(config)
     key = load_key(config)
     deployer = Deployer(config, Host(config), StateStore(config.deploy_dir))
     recover(deployer)
@@ -505,6 +508,12 @@ def build_parser() -> argparse.ArgumentParser:
         cmd = sub.add_parser(name)
         cmd.add_argument("--home", required=True, type=Path, help="default Hermes home on the host")
         cmd.add_argument("--checkout", type=Path, help="live checkout (default: config.json, then <home>/hermes-agent)")
+        if name == "serve":
+            cmd.add_argument(
+                "--stop-timeout", type=float, default=None,
+                help="seconds to wait for a unit to go inactive "
+                     "(default: TimeoutStopSec + 15, at least 45)",
+            )
         if name == "drift":
             cmd.add_argument("--fetch", action="store_true", help="also alert when origin is ahead")
         if name in {"record", "record-deployed"}:
@@ -531,6 +540,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return notify(args.url, sha=args.sha, repository=args.repository, ref=args.ref, key=key)
     try:
         config = DeployConfig.load(args.home.resolve(), args.checkout)
+        if args.command == "serve" and args.stop_timeout is not None:
+            apply_stop_timeout_override(config, args.stop_timeout)
         commands = {
             "serve": lambda: cmd_serve(config),
             "drift": lambda: cmd_drift(config, fetch=args.fetch),

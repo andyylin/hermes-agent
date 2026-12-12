@@ -20,8 +20,12 @@ Order of a restart deploy:
    only. New turns are refused, and in-flight work finishes. If work is still
    active after ``drain_confirm_seconds``, clear the marker and go back to
    step 1. No turn is interrupted. A standalone gateway is not drained.
-3. Stop the units, clear the marker (a same-epoch marker would park the fresh
-   gateway in ``draining``), fast-forward, re-stamp, start.
+3. Stop the units and wait until each is inactive. The wait is the configured
+   stop budget, or the unit's ``TimeoutStopSec`` plus margin and at least
+   45 s. A unit that is still not inactive is an aborted deploy: the checkout
+   stays put and the units are not started, so a queued start cannot boot the
+   old tree. Otherwise clear the marker (a same-epoch marker would park the
+   fresh gateway in ``draining``), fast-forward, re-stamp, start.
 4. Health: required units active, ``/health`` ok, and each managed gateway
    ``running`` with ``code_sha`` equal to the target. A follower that
    ``systemctl is-enabled`` reports as masked, masked-runtime, disabled, or
@@ -57,6 +61,29 @@ PROBE = Path(__file__).resolve().with_name("rpi5_deploy_probe.py")
 PROBE_MODULE = "docs.ops.rpi5_deploy_probe"
 SYSTEMCTL = "/usr/bin/systemctl"
 
+# The multiplexed gateway's clean shutdown is about 17s. A systemctl client that
+# returned in about 7s used to count as "refused to stop", and the listener then
+# started the units again on the old checkout.
+DEFAULT_STOP_TIMEOUT_SECONDS = 45.0
+STOP_TIMEOUT_MARGIN_SECONDS = 15.0
+STOP_POLL_SECONDS = 1.0
+STOP_TIMEOUT_ENV = "RPI5_DEPLOY_STOP_TIMEOUT"
+_STOPPED_STATES = frozenset({"inactive", "failed"})
+# Longer suffixes first so "ms" wins over "s" and "month" over "h".
+_DURATION_SUFFIXES = (
+    ("month", 2_629_800.0),
+    ("min", 60.0),
+    ("sec", 1.0),
+    ("ms", 1e-3),
+    ("us", 1e-6),
+    ("hr", 3600.0),
+    ("d", 86400.0),
+    ("w", 604_800.0),
+    ("h", 3600.0),
+    ("y", 31_557_600.0),
+    ("s", 1.0),
+)
+
 # Same files as pm.environments.ACTIVATION_INPUTS. A change to any of them is
 # the exceptional lane in ANDY_RUNTIME_PATCHES.md: never applied unattended.
 DEPENDENCY_INPUTS = ("uv.lock", "pyproject.toml", "setup.py", "pm/lock.json")
@@ -82,6 +109,63 @@ _KIND_RANK = {"noop": 0, "hot": 1, "restart": 2, "manual": 3}
 
 class DeployError(RuntimeError):
     pass
+
+
+def _positive_seconds(value: Any, label: str) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise DeployError(f"{label} must be a positive number of seconds") from None
+    if seconds <= 0 or seconds != seconds or seconds == float("inf"):
+        raise DeployError(f"{label} must be a positive number of seconds")
+    return seconds
+
+
+def _duration_token_seconds(part: str) -> Optional[float]:
+    for suffix, scale in _DURATION_SUFFIXES:
+        if part.endswith(suffix) and len(part) > len(suffix):
+            try:
+                return float(part[: -len(suffix)]) * scale
+            except ValueError:
+                return None
+    return None
+
+
+def parse_timeout_stop_usec(raw: str) -> Optional[float]:
+    """Seconds from ``systemctl show -p TimeoutStopUSec --value``.
+
+    A bare integer is microseconds. A suffixed duration (``90s``, ``1min 30s``)
+    is summed. ``infinity``, ``0``, and anything unparseable are None so the
+    stop budget falls back to ``DEFAULT_STOP_TIMEOUT_SECONDS``.
+    """
+    text = (raw or "").strip().lower()
+    if not text or text in {"infinity", "n/a"}:
+        return None
+    if text.isdigit():
+        usec = int(text)
+        return usec / 1_000_000 if usec > 0 else None
+    total = 0.0
+    for part in text.split():
+        seconds = _duration_token_seconds(part)
+        if seconds is None:
+            return None
+        total += seconds
+    return total if total > 0 else None
+
+
+def stop_budget_seconds(timeout_stop: Optional[float], explicit: Optional[float]) -> float:
+    """How long to wait for a unit to reach inactive.
+
+    An explicit budget is used as given. Otherwise the wait is the unit's
+    ``TimeoutStopSec`` plus ``STOP_TIMEOUT_MARGIN_SECONDS``, and never below
+    ``DEFAULT_STOP_TIMEOUT_SECONDS``. A missing or infinite unit limit falls
+    back to that default.
+    """
+    if explicit is not None:
+        return explicit
+    if timeout_stop is None or timeout_stop <= 0:
+        return DEFAULT_STOP_TIMEOUT_SECONDS
+    return max(DEFAULT_STOP_TIMEOUT_SECONDS, timeout_stop + STOP_TIMEOUT_MARGIN_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -115,6 +199,10 @@ class DeployConfig:
     idle_report_seconds: float = 600.0
     drain_confirm_seconds: float = 120.0
     health_timeout_seconds: float = 120.0
+    # None derives the stop wait from TimeoutStopUSec plus margin, at least
+    # DEFAULT_STOP_TIMEOUT_SECONDS. config.json, serve --stop-timeout, or
+    # RPI5_DEPLOY_STOP_TIMEOUT sets it.
+    stop_timeout_seconds: Optional[float] = None
     system_python: str = "/usr/bin/python3"
 
     @property
@@ -142,6 +230,25 @@ class DeployConfig:
             checkout=resolved, home=home, units=units, follower_units=follower_units,
             follower_units_configured=follower_configured, **raw,
         )
+
+
+def configured_stop_timeout(config: DeployConfig) -> Optional[float]:
+    """Explicit stop budget, or None when the listener should derive one.
+
+    Precedence: ``stop_timeout_seconds`` (config.json or ``serve --stop-timeout``),
+    then ``RPI5_DEPLOY_STOP_TIMEOUT``.
+    """
+    if config.stop_timeout_seconds is not None:
+        return _positive_seconds(config.stop_timeout_seconds, "stop_timeout_seconds")
+    raw = os.environ.get(STOP_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return None
+    return _positive_seconds(raw, STOP_TIMEOUT_ENV)
+
+
+def apply_stop_timeout_override(config: DeployConfig, seconds: float) -> None:
+    """``serve --stop-timeout`` wins over config.json and the env var."""
+    config.stop_timeout_seconds = _positive_seconds(seconds, "--stop-timeout")
 
 
 @dataclass(frozen=True)
@@ -258,7 +365,7 @@ def _probe_payload(command: str, done: subprocess.CompletedProcess) -> dict[str,
 
 
 class Host:
-    """Every side effect outside git. Tests replace systemctl, health, probe, sleep and the clock."""
+    """Every side effect outside git. Tests replace systemctl, active_state, health, probe, sleep and the clock."""
 
     def __init__(self, config: DeployConfig):
         self.config = config
@@ -297,7 +404,29 @@ class Host:
         return ["sudo", "-n", SYSTEMCTL, action, unit.name]
 
     def systemctl(self, action: str, unit: Unit) -> bool:
-        return self.run(self._systemctl_argv(action, unit), timeout=900).returncode == 0
+        # Stop uses the inactive-wait budget so a client hang is not a 900s stall.
+        # An early return is not the decision; the caller polls ActiveState.
+        timeout = self.stop_budget(unit) if action == "stop" else 900
+        try:
+            done = self.run(self._systemctl_argv(action, unit), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            log.error("systemctl %s %s exceeded %.0fs", action, unit.name, timeout)
+            return False
+        return done.returncode == 0
+
+    def stop_budget(self, unit: Unit) -> float:
+        explicit = configured_stop_timeout(self.config)
+        if explicit is not None:
+            return explicit
+        return stop_budget_seconds(self.timeout_stop_seconds(unit), None)
+
+    def timeout_stop_seconds(self, unit: Unit) -> Optional[float]:
+        """The unit's ``TimeoutStopSec`` in seconds, or None when it cannot be used."""
+        return parse_timeout_stop_usec(self.unit_show(unit, "TimeoutStopUSec"))
+
+    def active_state(self, unit: Unit) -> str:
+        """``systemctl show -p ActiveState`` (``active``, ``deactivating``, ``inactive``, ...)."""
+        return self.unit_show(unit, "ActiveState").strip().lower()
 
     def unit_enablement(self, unit: Unit) -> str:
         """The ``systemctl is-enabled`` state (``masked``, ``disabled``, ``not-found``, ...)."""
@@ -456,6 +585,7 @@ class Deployer:
         self.store = store
         self.wake = threading.Event()
         self._last_swap_error: Optional[BaseException] = None
+        self._stop_timed_out = False
         self._skip_logged: set[str] = set()
         self._ignored_logged: set[tuple] = set()
 
@@ -529,13 +659,7 @@ class Deployer:
             return Result("superseded", target, "a newer SHA arrived while waiting for idle", plan.kind)
         self._phase("swapping")
         if not self._swap(target, python, drained):
-            if self._last_swap_error is not None and self._head_sha() not in (None, current):
-                return self._rollback(current, target, python)
-            detail = (
-                str(self._last_swap_error) if self._last_swap_error is not None
-                else "a unit refused to stop; checkout unchanged, units started again"
-            )
-            return Result("error", target, detail)
+            return self._swap_failed(current, target, python)
         if plan.sync_skills:
             self._sync_skills(python)
         if self._healthy(python, target):
@@ -690,15 +814,78 @@ class Deployer:
         pending = self.store.load().pending_sha
         return bool(pending) and pending != target
 
-    def _swap(self, sha: str, python: str, drained: list[Path], *, reset: bool = False) -> bool:
-        """Stop, move the checkout, re-stamp, start. Units are always started again.
+    def _swap_failed(self, current: str, target: str, python: str) -> Result:
+        """The checkout did not finish moving. A stop timeout is not a deploy."""
+        if self._last_swap_error is not None and self._head_sha() not in (None, current):
+            return self._rollback(current, target, python)
+        # A stop that never finished did not move the checkout. A later error
+        # (clearing the drain marker) must not hide that, or look like a deploy.
+        if self._stop_timed_out and self._head_sha() in (None, current):
+            detail = (
+                "stop timed out before a unit was inactive; "
+                "checkout unchanged; units were not started"
+            )
+            if self._last_swap_error is not None:
+                detail = f"{detail}; {self._last_swap_error}"
+            log.error("deploy %s aborted: %s", target, detail)
+            return Result("aborted", target, detail)
+        detail = str(self._last_swap_error) if self._last_swap_error is not None else "swap failed"
+        log.error("deploy %s failed: %s", target, detail)
+        return Result("error", target, detail)
 
-        False when a unit refused to stop, or when git or stamp exited non-zero (every code,
-        including 24). A non-zero exit after the checkout moved is a rollback, not a health pass.
+    def _unit_stopped(self, unit: Unit) -> bool:
+        return self.host.active_state(unit).strip().lower() in _STOPPED_STATES
+
+    def _stop_unit(self, unit: Unit) -> bool:
+        """Issue stop, then wait until the unit is inactive or the budget is spent.
+
+        ``systemctl stop`` returning early (the client gave up while the unit was
+        still deactivating) is not a decision. Only ``inactive`` or ``failed`` is.
+        """
+        budget = self.host.stop_budget(unit)
+        deadline = self.host.monotonic() + budget
+        try:
+            self.host.systemctl("stop", unit)
+        except subprocess.TimeoutExpired:
+            log.error(
+                "systemctl stop %s exceeded %.0fs; still waiting for inactive",
+                unit.name, budget,
+            )
+        if self._unit_stopped(unit):
+            return True
+        while self.host.monotonic() < deadline:
+            remaining = deadline - self.host.monotonic()
+            self.host.sleep(min(STOP_POLL_SECONDS, remaining))
+            if self._unit_stopped(unit):
+                return True
+        return False
+
+    def _stop_units(self, units: tuple[Unit, ...]) -> bool:
+        for unit in reversed(units):
+            if self._stop_unit(unit):
+                continue
+            state = self.host.active_state(unit).strip().lower() or "unknown"
+            log.error(
+                "stop %s still %s after %.0fs; checkout unchanged, units not started",
+                unit.name, state, self.host.stop_budget(unit),
+            )
+            return False
+        return True
+
+    def _swap(self, sha: str, python: str, drained: list[Path], *, reset: bool = False) -> bool:
+        """Stop, move the checkout, re-stamp, start.
+
+        False when a unit is still not inactive after the stop budget, or when
+        git or stamp exited non-zero (every code, including 24). Units start
+        again only after every one reached inactive or failed. A stop that
+        times out does not start them: a start queued behind that job boots
+        the old checkout. A non-zero exit after the checkout moved is a
+        rollback, not a health pass.
         """
         units = self.config.units
         self._last_swap_error = None
-        stopped = all([self.host.systemctl("stop", unit) for unit in reversed(units)])
+        stopped = self._stop_units(units)
+        self._stop_timed_out = not stopped
         try:
             if drained:
                 self.host.probe(python, self.config.checkout, "drain", "off", *_homes_args(drained))
@@ -711,9 +898,10 @@ class Deployer:
             self._last_swap_error = exc
             log.error("swap to %s incomplete: %s", sha, exc)
         finally:
-            started = [self.host.systemctl("start", unit) for unit in units]
-        if not all(started):
-            log.error("a unit failed to start on %s", sha)
+            if stopped:
+                started = [self.host.systemctl("start", unit) for unit in units]
+                if not all(started):
+                    log.error("a unit failed to start on %s", sha)
         if self._last_swap_error is not None:
             return False
         return stopped
@@ -1018,7 +1206,7 @@ def runtime_problems(deployer: Deployer, state: DeployState) -> list[str]:
 def result_problems(state: DeployState) -> list[str]:
     problems = []
     outcome = state.last_result.get("outcome")
-    if outcome in {"rolled_back", "rollback_failed", "needs_manual", "error"}:
+    if outcome in {"rolled_back", "rollback_failed", "needs_manual", "error", "aborted"}:
         problems.append(f"last deploy {outcome}: {state.last_result.get('sha')} {state.last_result.get('detail', '')}")
     followers = state.last_result.get("follower_restarts") or {}
     failed = [f"{name}: {detail}" for name, detail in sorted(followers.items()) if detail != "ok"]

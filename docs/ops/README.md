@@ -74,7 +74,24 @@ gateway is idle.
      turn slipped in, the deploy waits up to 120 s for it, then clears the
      marker and goes back to waiting. Nothing is ever interrupted, and there
      is no overall timeout.
-   - **Swap.** Stop the configured units, clear the marker, fast-forward,
+   - **Swap.** Stop the configured units and wait until each is `inactive` or
+     `failed` before the checkout moves. The wait is `stop_timeout_seconds`
+     when that is set, otherwise the unit's `TimeoutStopSec`
+     (`systemctl show -p TimeoutStopUSec`) plus 15 s, and never less than
+     45 s. A missing, zero, or infinite unit limit uses 45 s. Set the
+     explicit budget in `config.json`, with `serve --stop-timeout SECONDS`,
+     or with `RPI5_DEPLOY_STOP_TIMEOUT` when the config key is absent
+     (flag, then config, then env). The listener used to treat a
+     `systemctl stop` that returned in about 7 s as a failed stop and start
+     the units again. The multiplexed gateway takes about 17 s to shut down,
+     so that path restarted the old checkout and logged it like any other
+     result. If a unit is still not inactive when the budget runs out, the
+     deploy aborts: the checkout is not moved, the units are not started (a
+     start queued behind the stop would boot the old tree), and
+     `state.json` records `last_result.outcome` `aborted`. That is not
+     `deployed`. The listener logs it at error, and the drift check reports
+     it. The SHA is not added to `failed_shas`, so a later notify can retry.
+     Then clear the marker, fast-forward,
      re-stamp with `write_source_stamp` (as `hermes update` does), and migrate
      only the deploy target (`stamp --home` of that one profile, after
      `config.yaml` is copied aside). Sibling profiles are not opened. Then
@@ -123,7 +140,7 @@ logs `drift: ...` to the journal when any of these is true:
 - a managed gateway's `code_sha` is not the last restarted SHA (standalone
   and `--idle-exit` gateways are ignored);
 - a deployed diff still needs a restart;
-- the last deploy rolled back, failed, or needs manual work;
+- the last deploy rolled back, aborted, failed, or needs manual work;
 - a follower unit failed to restart on the last deploy;
 - `origin/main` is ahead with nothing pending (a missed notify).
 
@@ -212,7 +229,10 @@ python3 ~/.hermes/hermes-agent/docs/ops/rpi5_deploy.py record-deployed \
    API server's bind address if it does not listen on loopback. Re-run step
    3 after you add a system follower, so `restart` is allowed in sudoers.
    Other keys: `idle_settle_seconds`, `drain_confirm_seconds`,
-   `health_timeout_seconds`, `port`, `https_port`.
+   `health_timeout_seconds`, `stop_timeout_seconds`, `port`, `https_port`.
+   `stop_timeout_seconds` is how long a restart deploy waits for each unit
+   to become inactive (see Swap above). Leave it unset to use
+   `TimeoutStopSec` plus 15 s, with a 45 s floor.
 5. **Repository secrets and variable** (Settings → Secrets and variables →
    Actions):
 
