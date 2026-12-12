@@ -469,8 +469,14 @@ class TestMattermostWebSocketParsing:
 
     @pytest.mark.asyncio
     async def test_from_bot_prop_marks_the_inbound_source(self):
-        """v0.23 marks a post whose props.from_bot is true, even with no bot_users list."""
+        """props.from_bot from an admitted sender marks the source once the account is a bot.
+
+        v1.0.2 treats the prop as a hint and verifies the sender account (a human's post
+        props never make it a bot); KEEP 7 still needs real bot posts marked.
+        """
         self.adapter._download_attachments = AsyncMock(return_value=([], []))
+        self.adapter._is_sender_authorized = MagicMock(return_value=True)
+        self.adapter._sender_is_bot = AsyncMock(return_value=True)
         post_data = {
             "id": "post_from_bot", "user_id": "other_bot", "channel_id": "dm_456",
             "message": "ping", "props": {"from_bot": "true"},
@@ -483,6 +489,7 @@ class TestMattermostWebSocketParsing:
         await self.adapter._handle_ws_event(event)
 
         assert self.adapter.handle_message.await_args.args[0].source.is_bot is True
+        self.adapter._sender_is_bot.assert_awaited_once_with("other_bot")
 
     @pytest.mark.asyncio
     async def test_bot_users_env_marks_the_inbound_source(self, monkeypatch):
