@@ -1493,8 +1493,12 @@ class TestMultiAgentRouting:
     def test_path_routed_agent_card_uses_prefix_and_canonical_path(self, monkeypatch):
         from plugins.platforms.a2a.adapter import A2AAdapter
         from gateway.config import PlatformConfig
-        from tools.registry import discover_builtin_tools
+        from tools.registry import registry
 
+        # The card asks the process-wide tool registry first; an earlier file in a
+        # pooled worker leaves real toolsets there ("web"), which narrows the skills
+        # to {"web"}. Pin the no-registry case so the configured capabilities apply.
+        monkeypatch.setattr(registry, "get_registered_toolset_names", list)
         adapter = A2AAdapter(PlatformConfig(enabled=True, extra={
             "agents": {
                 "research": {
@@ -1510,15 +1514,11 @@ class TestMultiAgentRouting:
         assert route["agent"]["slug"] == "research"
         assert route["subpath"] == "/.well-known/agent-card.json"
 
-        discover_builtin_tools()
         card = adapter._build_card("http://agents.example.com/", agent=route["agent"])
         assert card["name"] == "Research Agent"
         assert card["supportedInterfaces"][0]["url"] == "http://agents.example.com/research/"
         assert card["supportedInterfaces"][0]["tenant"] == "research"
-        # Skills are registered toolsets in the capability list. "research" is the
-        # agent slug; only "web" is a builtin toolset. Discover first so an empty
-        # registry cannot fall back to advertising the raw capability names.
-        assert {s["name"] for s in card["skills"]} == {"web"}
+        assert {s["name"] for s in card["skills"]} == {"research", "web"}
 
     def test_tenant_routing_selects_agent_without_path_prefix(self):
         from plugins.platforms.a2a.adapter import A2AAdapter
@@ -1617,7 +1617,7 @@ class TestMultiAgentRouting:
 
         monkeypatch.setenv("A2A_MAX_PINGPONG_TURNS", "2")
         persisted = []
-        monkeypatch.setattr(protocol, "persist_message", lambda context_id, role, text, task_id="", input_id="": persisted.append(role))
+        monkeypatch.setattr(protocol, "persist_message", lambda context_id, role, text, task_id="", input_id="", **_kw: persisted.append(role))
         adapter = A2AAdapter(PlatformConfig(enabled=True, extra={
             "agents": {"dev": {"profile": "dev", "tenant": "dev"}}
         }))

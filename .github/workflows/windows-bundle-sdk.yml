@@ -23,7 +23,7 @@ concurrency:
 jobs:
   windows-bundle-tools:
     name: Cold Windows SDK (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || 'windows-latest' }}"
     # Cold ARM64 package extraction alone can exceed 15 minutes on the hosted runner.
     timeout-minutes: 45
     strategy:

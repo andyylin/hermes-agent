@@ -9,24 +9,28 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `2e0157dd930767521e3f9ed1a7f61a7b59a0576d`
-(`v1.0.0`). The annotated tag object is
-`c53eb4ed1981d8343aa7f64dbdf2444b3628a7a1`. Exact-SHA CI and review
+Frozen upstream cutoff: `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
+(`v1.0.2`). The annotated tag object is
+`1b2bfa83bc7b66bfeafaacacaf711e560df19ee6`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
-`0e1ee0fd76b5f96600838c9741559f63e5bb2599`, preceded by one `-s ours`
-merge of `v0.23.6` (`a6d60eda2aa`) because #78 was squash-merged and left
-`v0.23.5` as the merge base. Merge this PR with a merge commit (not squash) so
-the next tag's merge base is `v1.0.0` and no `-s ours` step is needed.
-The previous cutoff was `a6d60eda2aa6d0bf59189a79647ca8e35600a141` (`v0.23.6`).
-Scored against `v1.0.0` on 2026-12-09. 16 files conflicted; the resolutions
-are in the scorecard below. `v1.0.0` moves `_config_version` from 56 to 57
-(`delegation.max_iterations: 250` is treated as the old default and removed,
-so subagents run uncapped; Default, Dad, Wife and utility-agent all carry 250
-today, so restore it on Default after the stamp if the cap is still wanted).
-`pyproject.toml`, `uv.lock`, `setup.py` and `pm/lock.json` change with the
-tag, so push-to-deploy returns `needs_manual` (exceptional lane, staged
-shared-gateway cutover). The fork's declared version is `1.0.0`.
+`2213e6c88e4b6836ae9b975c1148aa1e5477bbb7`. `v1.0.0` is already an
+ancestor (#82 was a merge commit), so no `-s ours` step was needed. Merge
+this PR with a merge commit (not squash) so the next tag's merge base is
+`v1.0.2`.
+The previous cutoff was `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` (`v1.0.0`).
+Scored against `v1.0.2` on 2026-12-12. 10 files conflicted: five release
+workflows (upstream rewrote the jobs; the fork-hosted-runner rewrite was
+re-applied to every bare `blacksmith-*` / `windows-latest-32*` label), two
+test import lines, `gateway/platforms/base.py` (import union:
+`hash_for_log` plus KEEP 7's `own_line_tag_spans`),
+`plugins/platforms/mattermost/adapter.py` (docstring only, KEEP 7 intact),
+and `pm/environments.py` (upstream publication-recovery helpers kept, fork
+`activate_dependencies(project_root: Path | str)` kept). `_config_version`
+is unchanged from `v1.0.0` (57). `pyproject.toml`, `uv.lock` and
+`setup.py` change with the tag (`vercel` extra pin 0.12.0 -> 0.7.2, package
+data), so push-to-deploy returns `needs_manual` (exceptional lane, staged
+shared-gateway cutover). The fork's declared version is `1.0.2`.
 
 v1.0.0 upgrade notes that touch this host: legacy body-only
 `X-Webhook-Signature` webhook deliveries are rejected with 401 (senders must
@@ -63,7 +67,7 @@ v0.23.6 scorecard (kept for history):
 4. Bitwarden plaintext-cache purge — conflict-resolved preserving KEEP. `_purge_plaintext_disk_cache` still runs before validation, read, and fetch. The 429 retry and `key_prefix` / `strip_prefix` cache key stay. Upstream UUID / `server_url` validation and the `--` argv terminator coexist with those. v0.23.6 ships its own 429 retry and stale-cache fallback (`_fetch_with_rate_limit_retry`, 2 retries, honouring the "Try again in Ns" hint, plus status-field classification); that now replaces the fork retry loop (3 retries, jitter), so the 429 retry is UPSTREAM-NOW. The fork keeps `DEFAULT_BWS_CACHE_TTL_SECONDS` (600), `log_bws_calls`, `key_prefix` / `strip_prefix`, the purge, and the stale fallback helper. The fork 429 tests were re-pointed at the upstream retry count.
 5. Memory Tree manual retrieval — merged cleanly. Core overlay files stay out of this tree; the user plugin remains the install path.
 6. House runtime pin/refresh scripts — merged cleanly. `scripts/maintenance/refresh_andy_runtime.sh` and `pin-shared-hermes-runtime.sh` are unchanged by this resolution. Do not run the refresh script for this merge; it rebases onto floating upstream `main`.
-7. Mattermost `delete_message` and CRT media — conflict-resolved preserving KEEP. `delete_message` stays. Batch image fallback still sends the chunk with `reply_to`. `is_bot` still includes `from_bot` and configured bot users. Gateway batch images still take `reply_to`.
+7. Mattermost `delete_message` and CRT media — conflict-resolved preserving KEEP. `delete_message` stays. Batch image fallback still sends the chunk with `reply_to`. `is_bot` still includes `from_bot` and configured bot users (since v1.0.2 upstream verifies a `from_bot` hint against the sender account before marking it; raw prop trust is UPSTREAM-NOW and must not be replayed). Gateway batch images still take `reply_to`.
 8. New-skill description Not exclusion — conflict-resolved preserving KEEP. `_validate_frontmatter(..., new_skill=True)` still requires a word-boundary `not` inside the index window and still rejects a new description over that budget (`system-prompt budget`). Upstream `_scan_baseline` runs after that check.
 
 DROP and UPSTREAM-NOW items in this file were not replayed.
