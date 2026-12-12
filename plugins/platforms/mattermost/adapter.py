@@ -5,6 +5,10 @@ Environment variables:
     MATTERMOST_TOKEN            Bot token or personal-access token
     MATTERMOST_ALLOWED_USERS    Comma-separated user IDs
     MATTERMOST_HOME_CHANNEL     Channel ID for cron/notification delivery
+    MATTERMOST_FINAL_REPLY_MENTION
+                                Opt-in @username prepended only on a channel/thread's final reply
+    MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS
+                                Comma-separated channel IDs that never get that mention
 """
 
 from __future__ import annotations
@@ -44,6 +48,10 @@ _CHANNEL_TYPE_MAP = {"D": "dm", "G": "group", "P": "group", "O": "channel"}
 
 _MATTERMOST_DISABLE_MENTIONS_PROPS = {"disable_mentions": True}
 
+# Notify-worthy sends that are not the turn's final channel reply. Cron deliveries carry
+# job_id; progress bubbles carry _interim_send; lifecycle notices may set the others.
+_FINAL_MENTION_BLOCK_KEYS = ("_interim_send", "job_id", "non_conversational", "system")
+
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
 
 _USER_BOT_CACHE_TTL = 60.0  # Mattermost admins can convert accounts in place.
@@ -66,6 +74,26 @@ def _channel_id_set(raw: Any) -> set:
     """Parse a list or comma-separated string of channel IDs into a stripped set."""
     items = raw if isinstance(raw, list) else str(raw).split(",")
     return {str(c).strip() for c in items if str(c).strip()}
+
+
+def _normalize_mention(raw: Any) -> str:
+    """``andy`` and ``@andy`` both become ``@andy``. Blank stays blank."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    token = text.split(None, 1)[0].lstrip("@").strip()
+    return f"@{token}" if token else ""
+
+
+def _text_starts_with_mention(message: str, mention: str) -> bool:
+    """True when *message* already opens with *mention* as its own token."""
+    body = message.lstrip()
+    if len(body) < len(mention) or body[:len(mention)].casefold() != mention.casefold():
+        return False
+    if len(body) == len(mention):
+        return True
+    nxt = body[len(mention)]
+    return not (nxt.isalnum() or nxt in "._-")
 
 
 def _post_result(data: dict[str, Any], error: str) -> SendResult:
@@ -143,6 +171,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
         self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
+        self._channel_types: dict[str, str] = {}  # channel id → dm/group/channel, from inbound events
         self._dedup = MessageDeduplicator()
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
@@ -153,6 +182,62 @@ class MattermostAdapter(BasePlatformAdapter):
         is the other opt-in that marks a peer bot (#137027).
         """
         return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
+
+    def _configured_final_reply_mention(self) -> str:
+        raw = _extra_or_secret(
+            self.config.extra, "final_reply_mention", "MATTERMOST_FINAL_REPLY_MENTION", "")
+        return _normalize_mention(raw)
+
+    def _final_reply_mention_excluded(self, chat_id: str) -> bool:
+        raw = _extra_or_secret(
+            self.config.extra, "final_reply_mention_exclude_channels",
+            "MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS", "", blank_is_unset=False)
+        if raw in ("", None):
+            return False
+        return str(chat_id) in _channel_id_set(raw)
+
+    def _metadata_allows_final_mention(self, metadata: _Metadata) -> bool:
+        if not isinstance(metadata, dict) or not metadata.get("notify"):
+            return False
+        if any(metadata.get(key) for key in _FINAL_MENTION_BLOCK_KEYS):
+            return False
+        post_type = str(metadata.get("type") or metadata.get("post_type") or "")
+        return not post_type.startswith("system")
+
+    async def _remembered_chat_type(self, chat_id: str) -> str:
+        key = str(chat_id)
+        cached = self._channel_types.get(key)
+        if cached:
+            return cached
+        info = await self.get_chat_info(key)
+        kind = str((info or {}).get("type") or "channel")
+        self._channel_types[key] = kind
+        return kind
+
+    async def _final_reply_mention_applies(self, chat_id: str, metadata: _Metadata) -> bool:
+        """Whether this post is the one channel/thread reply that may @mention.
+
+        DMs already notify. Progress, edits, cron (``job_id``) and system posts stay quiet
+        so "Mentions only" rings once, when the turn's answer lands. Unset config is a no.
+        """
+        if not self._configured_final_reply_mention():
+            return False
+        if not self._metadata_allows_final_mention(metadata):
+            return False
+        if self._final_reply_mention_excluded(chat_id):
+            return False
+        return await self._remembered_chat_type(chat_id) != "dm"
+
+    async def _apply_final_reply_mention(
+        self, chat_id: str, message: str, metadata: _Metadata) -> tuple[str, bool]:
+        """Return ``(text, mentions_enabled)``. Enabled only when this text carries the mention."""
+        mention = self._configured_final_reply_mention()
+        if not mention or not await self._final_reply_mention_applies(chat_id, metadata):
+            return message, False
+        text = message or ""
+        if text and not _text_starts_with_mention(text, mention):
+            text = f"{mention} {text}"
+        return text, bool(text) and _text_starts_with_mention(text, mention)
 
     async def _sender_is_bot(self, user_id: str) -> bool:
         """Use Mattermost account identity, not properties of individual posts."""
@@ -255,13 +340,21 @@ class MattermostAdapter(BasePlatformAdapter):
 
     async def _build_threaded_post_payload(
         self, chat_id: str, message: str, reply_to: Optional[str], metadata: _Metadata,
-        *, file_ids: Optional[list[str]] = None,
+        *, file_ids: Optional[list[str]] = None, mention_ok: bool = True,
     ) -> dict[str, Any]:
-        """Build a mentions-disabled post payload (+ optional root_id)."""
-        base: dict[str, Any] = {"channel_id": chat_id, "message": message}
+        """Build a post payload (+ optional root_id).
+
+        Mentions stay disabled except on the first chunk of an opt-in final channel reply.
+        Continuation chunks and every other post keep ``disable_mentions`` so a long answer
+        pings once.
+        """
+        text, mentions_enabled = message, False
+        if mention_ok:
+            text, mentions_enabled = await self._apply_final_reply_mention(chat_id, message, metadata)
+        base: dict[str, Any] = {"channel_id": chat_id, "message": text}
         if file_ids is not None:
             base["file_ids"] = file_ids
-        payload = _with_mentions_disabled(base)
+        payload = base if mentions_enabled else _with_mentions_disabled(base)
         if self._reply_mode == "thread":
             # Prefer a still-live root. Progress-bubble cleanup can delete reply_to;
             # posting that id 400s ("Invalid RootId") and never lands in the thread.
@@ -285,10 +378,10 @@ class MattermostAdapter(BasePlatformAdapter):
         return payload
 
     async def _post_message(self, chat_id: str, message: str, reply_to: Optional[str], metadata: _Metadata,
-                            file_ids: Optional[list[str]] = None) -> dict[str, Any]:
-        """Build a mentions-disabled post payload (+ optional root_id) and post it."""
+                            file_ids: Optional[list[str]] = None, *, mention_ok: bool = True) -> dict[str, Any]:
+        """Build a post payload (+ optional root_id) and post it."""
         payload = await self._build_threaded_post_payload(
-            chat_id, message, reply_to, metadata, file_ids=file_ids,
+            chat_id, message, reply_to, metadata, file_ids=file_ids, mention_ok=mention_ok,
         )
         return await self._post_preserving_thread(chat_id, payload, metadata)
 
@@ -375,9 +468,18 @@ class MattermostAdapter(BasePlatformAdapter):
         """Send a message (or multiple chunks) to a channel; reply_to / metadata["thread_id"] is the root post."""
         if not content:
             return SendResult(success=True)
+        formatted = self.format_message(content)
+        # Prefix before splitting so only the first chunk carries the mention and stays
+        # within MAX_POST_LENGTH. Later chunks pass mention_ok=False and stay quiet.
+        if formatted and await self._final_reply_mention_applies(chat_id, metadata):
+            mention = self._configured_final_reply_mention()
+            if mention and not _text_starts_with_mention(formatted, mention):
+                formatted = f"{mention} {formatted}"
         result = SendResult(success=True)
-        for chunk in self.truncate_message(self.format_message(content), MAX_POST_LENGTH):
-            result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
+        for index, chunk in enumerate(self.truncate_message(formatted, MAX_POST_LENGTH)):
+            result = _post_result(
+                await self._post_message(chat_id, chunk, reply_to, metadata, mention_ok=index == 0),
+                "Failed to create post")
             if not result.success:
                 break
         return result
@@ -782,6 +884,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if sender_id == self._bot_user_id or post.get("type") or self._dedup.is_duplicate(post_id):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
+        if channel_id:
+            # Remember DM vs channel so the final reply can skip DMs without another lookup.
+            self._channel_types[str(channel_id)] = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
         message_text = post.get("message", "")
         if not is_dm:  # DMs need no gating; channels are mention-gated.
             message_text = self._apply_channel_gating(channel_id, message_text)
@@ -838,6 +943,8 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
 
     Token/URL: ``pconfig`` with env fallback. ``media_files`` upload via ``POST /files`` and attach by
     file_id; ``thread_id`` becomes ``root_id``. ``force_document`` is signature parity only (unused).
+
+    Cron delivery stays mention-free: this path does not apply ``final_reply_mention``.
     """
     try:
         import aiohttp
@@ -945,7 +1052,9 @@ def interactive_setup() -> None:
 _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge; allowed_channels is a whitelist
     ("require_mention", "MATTERMOST_REQUIRE_MENTION", "lower"),
     ("free_response_channels", "MATTERMOST_FREE_RESPONSE_CHANNELS", "csv"),
-    ("allowed_channels", "MATTERMOST_ALLOWED_CHANNELS", "csv"))
+    ("allowed_channels", "MATTERMOST_ALLOWED_CHANNELS", "csv"),
+    ("final_reply_mention", "MATTERMOST_FINAL_REPLY_MENTION", "str"),
+    ("final_reply_mention_exclude_channels", "MATTERMOST_FINAL_REPLY_MENTION_EXCLUDE_CHANNELS", "csv"))
 
 
 def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
