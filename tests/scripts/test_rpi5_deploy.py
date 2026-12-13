@@ -1138,16 +1138,75 @@ def _hold_gateway_stop(site, *, release_after: Optional[float]) -> dict:
             if unit.name in site.host.active_units:
                 return "active"
             return "inactive"
+        entered = site.host.unit_enter_monotonic.get(unit.name, 0.0)
+        if issued["at"] is not None and entered > issued["at"]:
+            return "active"
         due = release_at["at"]
         if due is not None and site.host.clock >= due:
             site.host.live = False
             site.host.active_units.discard(unit.name)
             return "inactive"
-        return "deactivating"
+        if issued["at"] is not None:
+            return "deactivating"
+        return "active" if site.host.live else "inactive"
 
     site.host.systemctl = systemctl
     site.host.active_state = active_state
     return issued
+
+
+def test_gateway_verdict_covers_masked_followers_strays_and_a_slow_stop():
+    """One verdict: not ours, still changing, or settled. The three old exceptions are this."""
+    assert eng.gateway_verdict(follower=True, enablement="masked", active_state="inactive") == "not-ours"
+    assert eng.gateway_verdict(follower=True, enablement="disabled", active_state="active") == "not-ours"
+    assert eng.gateway_verdict(
+        follower=False, enablement="enabled", active_state="active",
+        main_pid=1000, process_pid=STRAY_PID, argv=["hermes", "gateway", "run"],
+    ) == "not-ours"
+    assert eng.gateway_verdict(
+        follower=False, enablement="enabled", active_state="active",
+        main_pid=1000, process_pid=1000, argv=["hermes", "gateway", "run", "--idle-exit"],
+    ) == "not-ours"
+    assert eng.gateway_verdict(follower=False, enablement="enabled", active_state="deactivating") == "unsettled"
+    assert eng.gateway_verdict(follower=False, enablement="enabled", active_state="inactive") == "stopped"
+    assert eng.gateway_verdict(
+        follower=False, enablement="enabled", active_state="active",
+        main_pid=1000, process_pid=1000, argv=["hermes", "gateway", "run"],
+    ) == "serving"
+
+
+def test_masked_follower_stray_gateway_and_slow_stop_still_deploy(site, monkeypatch):
+    """A masked follower, a standalone gateway, and a stop that returns early still deploy.
+
+    The deploy owns a unit only when it starts it, and a process only when it is
+    that unit's MainPID. A unit that is still shutting down is not a failure.
+    """
+    monkeypatch.delenv("RPI5_DEPLOY_STOP_TIMEOUT", raising=False)
+    _tracked_follower(site, "masked")
+    _stray(site, code_sha=STRAY_SHA, state="degraded", argv=["hermes", "gateway", "run"])
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    issued = _hold_gateway_stop(site, release_after=_CLEAN_SHUTDOWN_SECONDS)
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "deployed"
+    assert result.ok
+    assert site.head() == target
+    assert site.store.load().failed_shas == []
+    assert site.store.load().deployed_sha == target
+    assert ("systemctl", "is-enabled", eng.DEFAULT_FOLLOWER_UNIT) in site.host.events
+    assert not any(
+        event[:3] == ("systemctl", "stop", eng.DEFAULT_FOLLOWER_UNIT) for event in site.host.events
+    )
+    assert not any(
+        event[:3] == ("systemctl", "start", eng.DEFAULT_FOLLOWER_UNIT) for event in site.host.events
+    )
+    _no_stray_signal(site)
+    stop_at = issued["at"]
+    started = site.host.unit_enter_monotonic["hermes-gateway.service"]
+    assert stop_at is not None
+    assert started >= stop_at + _CLEAN_SHUTDOWN_SECONDS
+    assert started > stop_at + _OLD_STOP_WAIT_SECONDS
 
 
 def test_restart_proceeds_when_stop_outlasts_the_old_seven_second_wait(site, monkeypatch):
