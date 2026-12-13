@@ -9,28 +9,30 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
-(`v1.0.2`). The annotated tag object is
-`1b2bfa83bc7b66bfeafaacacaf711e560df19ee6`. Exact-SHA CI and review
+Frozen upstream cutoff: `0d1146454c1f98757ec420f14ab480c29dc8367e`
+(`v1.0.3`). The annotated tag object is
+`be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
-`2213e6c88e4b6836ae9b975c1148aa1e5477bbb7`. `v1.0.0` is already an
-ancestor (#82 was a merge commit), so no `-s ours` step was needed. Merge
+`542c455a04d95b237821619f3119c66f20cce15c`. `v1.0.2` is already an
+ancestor (#86 was a merge commit), so no `-s ours` step was needed. Merge
 this PR with a merge commit (not squash) so the next tag's merge base is
-`v1.0.2`.
-The previous cutoff was `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` (`v1.0.0`).
-Scored against `v1.0.2` on 2026-12-12. 10 files conflicted: five release
-workflows (upstream rewrote the jobs; the fork-hosted-runner rewrite was
-re-applied to every bare `blacksmith-*` / `windows-latest-32*` label), two
-test import lines, `gateway/platforms/base.py` (import union:
-`hash_for_log` plus KEEP 7's `own_line_tag_spans`),
-`plugins/platforms/mattermost/adapter.py` (docstring only, KEEP 7 intact),
-and `pm/environments.py` (upstream publication-recovery helpers kept, fork
-`activate_dependencies(project_root: Path | str)` kept). `_config_version`
-is unchanged from `v1.0.0` (57). `pyproject.toml`, `uv.lock` and
-`setup.py` change with the tag (`vercel` extra pin 0.12.0 -> 0.7.2, package
-data), so push-to-deploy returns `needs_manual` (exceptional lane, staged
-shared-gateway cutover). The fork's declared version is `1.0.2`.
+`v1.0.3`.
+The previous cutoff was `750c82d8c6ea29fe0d431cd71d4baef86692eb64` (`v1.0.2`).
+Scored against `v1.0.3` on 2026-12-13. 10 files conflicted: six workflows
+(upstream rewrote the jobs; the fork-hosted-runner rewrite was re-applied to
+every bare `blacksmith-*` / `windows-latest-32*` label and the new
+`prepare-inputs` matrix job, and the fork's 120-minute e2e budget was kept),
+two test import lines (upstream moved `tools.fuzzy_match` to
+`tools.builtin.files.fuzzy`), `gateway/platforms/base.py` (fork inline MEDIA
+delivery from #77 kept; upstream `voice_only` kept and skips the inline path), and
+`hermes_cli/version_info.py` (fork `_release_base` kept inside upstream's
+concurrent git probes). `_config_version` moves 57 -> 58 (`_migrate_to_58` pins
+`voice.voice_chat_mode: chained` on existing homes; that key drives CLI/desktop
+live voice only). `pyproject.toml` and `uv.lock` change with the tag (`av`
+18.1.0 -> 18.1.1 in the voice/stt-whisper extras, `hypothesis` in dev), so
+push-to-deploy returns `needs_manual` (exceptional lane, staged shared-gateway
+cutover). The fork's declared version is `1.0.3`.
 
 v1.0.0 upgrade notes that touch this host: legacy body-only
 `X-Webhook-Signature` webhook deliveries are rejected with 401 (senders must
