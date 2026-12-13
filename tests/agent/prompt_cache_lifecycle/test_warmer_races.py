@@ -150,7 +150,7 @@ def test_a_cancel_that_returned_admits_no_later_request(tmp_path):
 
         worker = threading.Thread(target=timer_thread)
         worker.start()
-        assert paused.wait(5)
+        assert paused.wait(60)  # sys.settrace slows the worker on small runners (first plugin discovery)
         warmer.cancel("agent run settled")
         assert warmer.status["state"] == "inactive"
         resume.set()
@@ -273,7 +273,7 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
 
         worker = threading.Thread(target=traced, args=(warmer._refresh, worker_trace, run))
         worker.start()
-        assert paused.wait(5)
+        assert paused.wait(60)  # sys.settrace slows the worker on small runners (first plugin discovery)
         reset = threading.Thread(target=traced, args=(AIAgent.reset_session_state, reset_trace, agent))
         reset.start()
         assert reached.wait(5)  # the reset reached the contested lock while the add is paused inside it
