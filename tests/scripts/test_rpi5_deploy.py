@@ -145,6 +145,18 @@ class FakeHost(eng.Host):
             return unit.name in self.active_units
         return True
 
+    def timeout_stop_seconds(self, unit):
+        return None
+
+    def active_state(self, unit):
+        if unit.name in self.force_inactive:
+            return "inactive"
+        if self._is_gateway(unit):
+            return "active" if self.live else "inactive"
+        if unit.name in self.active_units:
+            return "active"
+        return "inactive"
+
     def unit_enablement(self, unit):
         self.events.append(("systemctl", "is-enabled", unit.name))
         return self.enablement.get(unit.name, "enabled")
@@ -1095,3 +1107,149 @@ def test_health_record_deployed_and_drift_use_the_same_gateway_set(site, monkeyp
     assert site.deployer._health_once(python, head) is False
     assert eng.record_deployed_problems(site.deployer, head)
     assert rd.cmd_drift(site.config, fetch=False, host=site.host) == 1
+
+
+# The live listener gave up here while hermes-gateway was still shutting down.
+_OLD_STOP_WAIT_SECONDS = 7.0
+_CLEAN_SHUTDOWN_SECONDS = 17.0
+
+
+def _hold_gateway_stop(site, *, release_after: Optional[float]) -> dict:
+    """``systemctl stop`` returns before the unit is inactive.
+
+    ``release_after`` is how many fake seconds until ``inactive``. None means
+    the unit stays ``deactivating`` for the whole wait.
+    """
+    real = site.host.systemctl
+    issued: dict[str, Optional[float]] = {"at": None}
+    release_at: dict[str, Optional[float]] = {"at": None}
+
+    def systemctl(action, unit):
+        if action == "stop" and unit.name == "hermes-gateway.service":
+            site.host.events.append(("systemctl", action, unit.name))
+            issued["at"] = site.host.clock
+            if release_after is not None:
+                release_at["at"] = site.host.clock + release_after
+            return False
+        return real(action, unit)
+
+    def active_state(unit):
+        if unit.name != "hermes-gateway.service":
+            if unit.name in site.host.active_units:
+                return "active"
+            return "inactive"
+        due = release_at["at"]
+        if due is not None and site.host.clock >= due:
+            site.host.live = False
+            site.host.active_units.discard(unit.name)
+            return "inactive"
+        return "deactivating"
+
+    site.host.systemctl = systemctl
+    site.host.active_state = active_state
+    return issued
+
+
+def test_restart_proceeds_when_stop_outlasts_the_old_seven_second_wait(site, monkeypatch):
+    """A unit that stops at 17s must deploy. The old ~7s wait aborted and restarted old code."""
+    monkeypatch.delenv(eng.STOP_TIMEOUT_ENV, raising=False)
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    issued = _hold_gateway_stop(site, release_after=_CLEAN_SHUTDOWN_SECONDS)
+
+    result = _deploy(site, target)
+
+    assert result.ok
+    assert result.outcome == "deployed"
+    stop_at = issued["at"]
+    started = site.host.unit_enter_monotonic["hermes-gateway.service"]
+    assert stop_at is not None
+    assert started >= stop_at + _CLEAN_SHUTDOWN_SECONDS
+    assert started > stop_at + _OLD_STOP_WAIT_SECONDS
+    assert site.head() == target
+    state = site.store.load()
+    assert (state.deployed_sha, state.runtime_sha) == (target, target)
+    assert state.last_result["outcome"] == "deployed"
+
+
+def test_a_unit_that_never_stops_is_not_restarted_on_the_old_checkout(site, caplog, monkeypatch):
+    """Stop timeout records aborted and does not start the old checkout."""
+    monkeypatch.delenv(eng.STOP_TIMEOUT_ENV, raising=False)
+    target = _commit(site.origin, {"gateway/app.py": "VALUE = 2\n"})
+    issued = _hold_gateway_stop(site, release_after=None)
+    caplog.set_level(logging.ERROR, logger="rpi5-deploy")
+
+    result = _deploy(site, target)
+
+    assert result.outcome == "aborted"
+    assert not result.ok
+    assert "not started" in result.detail
+    assert site.head() == site.base
+    assert not any(event[1] == "start" for event in site.host.events)
+    state = site.store.load()
+    assert state.deployed_sha == site.base
+    assert state.runtime_sha == site.base
+    assert state.pending_sha is None
+    assert state.last_result["outcome"] == "aborted"
+    assert state.last_result["sha"] == target
+    assert target not in state.failed_shas
+    assert any("aborted" in problem for problem in eng.result_problems(state))
+    stop_at = issued["at"]
+    assert stop_at is not None
+    assert site.host.clock >= stop_at + eng.DEFAULT_STOP_TIMEOUT_SECONDS
+    assert site.host.clock > stop_at + _OLD_STOP_WAIT_SECONDS
+    assert any(
+        rec.levelno >= logging.ERROR and "not started" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
+def test_stop_budget_follows_timeout_stop_usec_and_explicit_overrides(tmp_path, monkeypatch):
+    monkeypatch.delenv(eng.STOP_TIMEOUT_ENV, raising=False)
+    config = eng.DeployConfig(checkout=tmp_path, home=tmp_path)
+    host = eng.Host(config)
+    shown = {"text": "90s\n"}
+    seen: list[list[str]] = []
+    timeouts: list = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        timeouts.append(kwargs.get("timeout"))
+        code = 0 if shown["text"] else 1
+        return subprocess.CompletedProcess(argv, code, stdout=shown["text"], stderr="")
+
+    host.run = run
+    unit = eng.Unit("hermes-gateway.service")
+    assert host.stop_budget(unit) == 90 + eng.STOP_TIMEOUT_MARGIN_SECONDS
+    assert host.systemctl("stop", unit) is True
+    assert any(
+        "stop" in argv and kwargs_timeout == 90 + eng.STOP_TIMEOUT_MARGIN_SECONDS
+        for argv, kwargs_timeout in zip(seen, timeouts)
+    )
+    assert seen[0][0] == eng.SYSTEMCTL
+    assert "sudo" not in seen[0]
+    assert any("TimeoutStopUSec" in arg for arg in seen[0])
+    shown["text"] = "10s\n"
+    assert host.stop_budget(unit) == eng.DEFAULT_STOP_TIMEOUT_SECONDS
+    shown["text"] = "infinity\n"
+    assert host.stop_budget(unit) == eng.DEFAULT_STOP_TIMEOUT_SECONDS
+    shown["text"] = ""
+    assert host.stop_budget(unit) == eng.DEFAULT_STOP_TIMEOUT_SECONDS
+    assert eng.parse_timeout_stop_usec("90000000") == 90
+    assert eng.parse_timeout_stop_usec("1min 30s") == 90
+    assert eng.DEFAULT_STOP_TIMEOUT_SECONDS >= 45
+    config.stop_timeout_seconds = 50
+    assert host.stop_budget(unit) == 50
+    monkeypatch.setenv(eng.STOP_TIMEOUT_ENV, "40")
+    config.stop_timeout_seconds = None
+    assert eng.configured_stop_timeout(config) == 40
+    rd.apply_stop_timeout_override(config, 60)
+    assert config.stop_timeout_seconds == 60
+    assert eng.configured_stop_timeout(config) == 60
+    args = rd.build_parser().parse_args(["serve", "--home", str(tmp_path), "--stop-timeout", "55"])
+    assert args.stop_timeout == 55
+    with pytest.raises(eng.DeployError):
+        rd.apply_stop_timeout_override(config, 0)
+    monkeypatch.setenv(eng.STOP_TIMEOUT_ENV, "nope")
+    config.stop_timeout_seconds = None
+    with pytest.raises(eng.DeployError):
+        eng.configured_stop_timeout(config)
