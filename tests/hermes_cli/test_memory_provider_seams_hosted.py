@@ -305,33 +305,16 @@ def test_overlapping_transient_hosts_get_their_own_scopes(hosted_home):
 
 
 @pytest.mark.platforms("any")
-def test_a_transient_host_whose_channel_closed_is_still_stopped(hosted_home, monkeypatch):
+def test_a_transient_host_whose_channel_closed_is_still_stopped(hosted_home):
     """A host whose channel closed (its child may still run) is not ``alive``: teardown must stop it anyway."""
-    from hermes_cli import plugin_host
     from hermes_cli.plugin_isolation import transient_plugin_host
 
-    # The child ignores a closed channel, so shutdown kills it instead of waiting
-    # out a graceful exit. 0.2s is that kill trigger. It is not the proof the
-    # process has exited: Windows can take longer than 0.2s to finish starting
-    # and to publish the exit after TerminateProcess.
-    monkeypatch.setattr(plugin_host, "_SHUTDOWN_GRACE_SECS", 0.2)
-
-    proc = None
-    try:
-        with transient_plugin_host() as manager:
-            host = manager._plugin_host()
-            host.ensure_started()
-            proc = host._proc
-            # Closed the way a read error closes it, pipes left open: close() would also close the child's
-            # stdin, and the child then exits on its own a few ms later, with or without the teardown.
-            host._channel._close("test: channel lost")
-            assert not host.alive and proc.poll() is None
-    except subprocess.TimeoutExpired:
-        if os.name != "nt" or proc is None:
-            raise
-    # A few seconds for a Windows process to start and for the kill to show up.
-    # Far under the 300s file timeout. proc.wait raises if the child is still
-    # alive, so a hung child does not pass.
-    if os.name == "nt" and proc is not None and proc.poll() is None:
-        proc.wait(timeout=5)
-    assert proc is not None and proc.poll() is not None
+    with transient_plugin_host() as manager:
+        host = manager._plugin_host()
+        host.ensure_started()
+        proc = host._proc
+        # Closed the way a read error closes it, pipes left open: close() would also close the child's
+        # stdin, and the child then exits on its own a few ms later, with or without the teardown.
+        host._channel._close("test: channel lost")
+        assert not host.alive and proc.poll() is None
+    assert proc.poll() == 0  # EOF let the host exit normally; killing only its Windows launcher is not enough
