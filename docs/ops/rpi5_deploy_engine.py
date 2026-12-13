@@ -20,20 +20,19 @@ Order of a restart deploy:
    only. New turns are refused, and in-flight work finishes. If work is still
    active after ``drain_confirm_seconds``, clear the marker and go back to
    step 1. No turn is interrupted. A standalone gateway is not drained.
-3. Stop the units and wait until each is inactive. The wait is the configured
+3. Stop the units this deploy starts and wait until each one has settled
+   inactive (``gateway_verdict`` is ``stopped``). The wait is the configured
    stop budget, or the unit's ``TimeoutStopSec`` plus margin and at least
-   45 s. A unit that is still not inactive is an aborted deploy: the checkout
+   45 s. A unit that is still unsettled is an aborted deploy: the checkout
    stays put and the units are not started, so a queued start cannot boot the
    old tree. Otherwise clear the marker (a same-epoch marker would park the
    fresh gateway in ``draining``), fast-forward, re-stamp, start.
-4. Health: required units active, ``/health`` ok, and each managed gateway
-   ``running`` with ``code_sha`` equal to the target. A follower that
-   ``systemctl is-enabled`` reports as masked, masked-runtime, disabled, or
-   not-found is not required and is logged as skipped. A live gateway started
-   with ``--idle-exit``, or whose pid is not the MainPID of a required gateway
-   unit, is logged and left running. On a required-unit, ``/health``, or
-   managed-gateway failure, the same gate runs again and the previous SHA goes
-   back. If that reset does not move the checkout, the outcome says so.
+4. Health uses the same verdict: every unit this deploy starts is ``serving``,
+   ``/health`` is ok, and that unit's MainPID is ``running`` with ``code_sha``
+   equal to the target. Anything ``not-ours`` is logged and left alone. On a
+   serving-unit, ``/health``, or MainPID failure, the same gate runs again and
+   the previous SHA goes back. If that reset does not move the checkout, the
+   outcome says so.
 """
 
 from __future__ import annotations
@@ -175,8 +174,8 @@ class Unit:
 
 
 DEFAULT_FOLLOWER_UNIT = "hermes-webui.service"
-# A follower left in the unit list (hermes-webui on this host is masked on
-# purpose) must not fail health or start a rollback. Gateway units stay required.
+# Enablement values that mean this deploy does not start the unit.
+# ``gateway_verdict`` is the only reader; gateway units are not followers.
 NOT_REQUIRED_ENABLEMENT = frozenset({"masked", "masked-runtime", "disabled", "not-found"})
 
 
@@ -540,21 +539,63 @@ def _as_pid(value: Any) -> Optional[int]:
     return pid or None
 
 
+def gateway_verdict(
+    *,
+    follower: bool,
+    enablement: str,
+    active_state: str,
+    main_pid: Optional[int] = None,
+    process_pid: Optional[int] = None,
+    argv: Optional[list] = None,
+) -> str:
+    """The only verdict for whether a unit or process is the gateway this deploy owns.
+
+    ``not-ours`` — a follower systemd will not start (masked, masked-runtime,
+    disabled, not-found), or a process that is not the MainPID of a unit this
+    deploy starts. ``--idle-exit`` is not that MainPID's serving process.
+    Health, stop, and record-deployed leave these alone.
+
+    ``serving`` / ``stopped`` — systemd has settled a unit this deploy starts:
+    ActiveState ``active``, or ``inactive`` / ``failed``. Health needs serving
+    and that MainPID's code_sha. Stop is finished only at stopped.
+
+    ``unsettled`` — the unit is still changing (activating, deactivating, ...).
+    ``systemctl`` returning is not a verdict; the deploy keeps waiting.
+    """
+    if follower and (enablement or "").strip().lower() in NOT_REQUIRED_ENABLEMENT:
+        return "not-ours"
+    if process_pid is not None or argv is not None:
+        pid = _as_pid(process_pid)
+        parts = argv.split() if isinstance(argv, str) else list(argv or [])
+        idle_exit = any(str(part) == "--idle-exit" for part in parts)
+        if pid is None or main_pid is None or pid != main_pid or idle_exit:
+            return "not-ours"
+    text = (active_state or "").strip().lower()
+    if text == "active":
+        return "serving"
+    if text in _STOPPED_STATES:
+        return "stopped"
+    return "unsettled"
+
+
 def gateway_ignore_reason(home: dict, owned_pids: set[int]) -> Optional[str]:
     """Why a live gateway is outside the deploy's managed set, else None.
 
-    ``--idle-exit`` processes and pids that are not a required gateway unit's
-    MainPID are standalone. Callers log them and do not signal them.
+    The decision is ``gateway_verdict``. The returned text is only the log line.
     """
     argv = home.get("argv") or []
     if isinstance(argv, str):
         argv = argv.split()
+    pid = _as_pid(home.get("pid"))
+    for owned in owned_pids:
+        if gateway_verdict(
+            follower=False, enablement="enabled", active_state="active",
+            main_pid=owned, process_pid=pid, argv=list(argv),
+        ) == "serving":
+            return None
     if any(str(part) == "--idle-exit" for part in argv):
         return "idle-exit"
-    pid = _as_pid(home.get("pid"))
-    if pid is None or pid not in owned_pids:
-        return "not a managed unit"
-    return None
+    return "not a managed unit"
 
 
 def _gateway_profile(home: str, default_home: Path) -> str:
@@ -677,9 +718,6 @@ class Deployer:
         drained = self._quiesce(python, target=None, strict=False) or []
         moved = self._swap(previous, python, drained, reset=True)
         head = self._head_sha()
-        # The swap stops units before git runs. A masked unit can make `stopped`
-        # false, so the checkout stays on the failed SHA. Say that, instead of
-        # claiming the previous SHA was restored.
         if head != previous:
             return Result(
                 "rollback_failed", failed,
@@ -833,15 +871,33 @@ class Deployer:
         log.error("deploy %s failed: %s", target, detail)
         return Result("error", target, detail)
 
+    def _unit_verdict(self, unit: Unit) -> str:
+        """``gateway_verdict`` for one configured unit. A follower this deploy does not start is ``not-ours``."""
+        follower = unit.name in self._follower_names()
+        enablement = self.host.unit_enablement(unit) if follower else "enabled"
+        if gateway_verdict(follower=follower, enablement=enablement, active_state="inactive") == "not-ours":
+            if unit.name not in self._skip_logged:
+                log.info(
+                    "skipping %s: not required, systemctl is-enabled reports %s",
+                    unit.name, enablement,
+                )
+                self._skip_logged.add(unit.name)
+            return "not-ours"
+        return gateway_verdict(
+            follower=False, enablement="enabled", active_state=self.host.active_state(unit),
+        )
+
     def _unit_stopped(self, unit: Unit) -> bool:
-        return self.host.active_state(unit).strip().lower() in _STOPPED_STATES
+        return self._unit_verdict(unit) == "stopped"
 
     def _stop_unit(self, unit: Unit) -> bool:
-        """Issue stop, then wait until the unit is inactive or the budget is spent.
+        """Issue stop, then wait until ``gateway_verdict`` is ``stopped`` or the budget is spent.
 
-        ``systemctl stop`` returning early (the client gave up while the unit was
-        still deactivating) is not a decision. Only ``inactive`` or ``failed`` is.
+        A unit this deploy does not start is not stopped. ``systemctl stop``
+        returning early is not a verdict; only ``stopped`` is.
         """
+        if self._unit_verdict(unit) == "not-ours":
+            return True
         budget = self.host.stop_budget(unit)
         deadline = self.host.monotonic() + budget
         try:
@@ -882,7 +938,7 @@ class Deployer:
         the old checkout. A non-zero exit after the checkout moved is a
         rollback, not a health pass.
         """
-        units = self.config.units
+        units = tuple(unit for unit in self.config.units if self._unit_verdict(unit) != "not-ours")
         self._last_swap_error = None
         stopped = self._stop_units(units)
         self._stop_timed_out = not stopped
@@ -947,9 +1003,12 @@ class Deployer:
         return False
 
     def _health_once(self, python: str, sha: str) -> bool:
-        for unit in self.required_units():
-            if not self.host.systemctl("is-active", unit):
-                log.info("health: required unit %s is not active", unit.name)
+        for unit in self.config.units:
+            verdict = self._unit_verdict(unit)
+            if verdict == "not-ours":
+                continue
+            if verdict != "serving":
+                log.info("health: %s is %s, not serving", unit.name, verdict)
                 return False
         if not self.host.health(self.config.health_url):
             return False
@@ -965,20 +1024,16 @@ class Deployer:
         return {unit.name for unit in self.resolved_follower_units()}
 
     def _follower_enablement_skip(self, unit: Unit) -> Optional[str]:
-        """Enablement that makes a follower not required, else None."""
+        """Enablement when ``gateway_verdict`` says this follower is not ours, else None."""
         if unit.name not in self._follower_names():
             return None
-        state = self.host.unit_enablement(unit)
-        if state not in NOT_REQUIRED_ENABLEMENT:
+        if self._unit_verdict(unit) != "not-ours":
             return None
-        if unit.name not in self._skip_logged:
-            log.info("skipping %s: not required, systemctl is-enabled reports %s", unit.name, state)
-            self._skip_logged.add(unit.name)
-        return state
+        return self.host.unit_enablement(unit)
 
     def required_units(self) -> tuple[Unit, ...]:
-        """Configured units that must be active. Masked or disabled followers are omitted."""
-        return tuple(unit for unit in self.config.units if self._follower_enablement_skip(unit) is None)
+        """Units this deploy starts. ``gateway_verdict`` of ``not-ours`` is omitted."""
+        return tuple(unit for unit in self.config.units if self._unit_verdict(unit) != "not-ours")
 
     def _gateway_units(self) -> tuple[Unit, ...]:
         """Required units this deploy restarts as gateways. Followers are not gateways."""
@@ -1161,8 +1216,11 @@ def record_deployed_problems(deployer: Deployer, sha: str) -> list[str]:
     head = deployer.host.git("rev-parse", "HEAD")
     if head != sha:
         problems.append(f"HEAD is {head}, not {sha}")
-    for unit in deployer.required_units():
-        if not deployer.host.systemctl("is-active", unit):
+    for unit in deployer.config.units:
+        verdict = deployer._unit_verdict(unit)
+        if verdict == "not-ours":
+            continue
+        if verdict != "serving":
             problems.append(f"required unit {unit.name} is not active")
     gateways = deployer.gateway_set(deployer._pm_python())
     if gateways is None:
