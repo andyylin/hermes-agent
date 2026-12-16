@@ -708,6 +708,7 @@ function usePaletteInputs() {
   }
 }
 
+// health: allow FUNC_LINES -- upstream v1.0.4 body as tagged (304 lines); the fork does not edit it
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
