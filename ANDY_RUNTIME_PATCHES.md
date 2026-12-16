@@ -9,30 +9,30 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `0d1146454c1f98757ec420f14ab480c29dc8367e`
-(`v1.0.3`). The annotated tag object is
-`be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`. Exact-SHA CI and review
+Frozen upstream cutoff: `3158e0779add50282a6fa69e16e4eb2a26a9a623`
+(`v1.0.4`). The annotated tag object is
+`1afa1d5329a971289fd52f00210d4b4b98e85da6`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
-`542c455a04d95b237821619f3119c66f20cce15c`. `v1.0.2` is already an
-ancestor (#86 was a merge commit), so no `-s ours` step was needed. Merge
+`029a820918fe62c2c050a2ba9835fa81733797cd`. `v1.0.3` is already an
+ancestor (#89 was a merge commit), so no `-s ours` step was needed. Merge
 this PR with a merge commit (not squash) so the next tag's merge base is
-`v1.0.3`.
-The previous cutoff was `750c82d8c6ea29fe0d431cd71d4baef86692eb64` (`v1.0.2`).
-Scored against `v1.0.3` on 2026-12-13. 10 files conflicted: six workflows
-(upstream rewrote the jobs; the fork-hosted-runner rewrite was re-applied to
-every bare `blacksmith-*` / `windows-latest-32*` label and the new
-`prepare-inputs` matrix job, and the fork's 120-minute e2e budget was kept),
-two test import lines (upstream moved `tools.fuzzy_match` to
-`tools.builtin.files.fuzzy`), `gateway/platforms/base.py` (fork inline MEDIA
-delivery from #77 kept; upstream `voice_only` kept and skips the inline path), and
-`hermes_cli/version_info.py` (fork `_release_base` kept inside upstream's
-concurrent git probes). `_config_version` moves 57 -> 58 (`_migrate_to_58` pins
-`voice.voice_chat_mode: chained` on existing homes; that key drives CLI/desktop
-live voice only). `pyproject.toml` and `uv.lock` change with the tag (`av`
-18.1.0 -> 18.1.1 in the voice/stt-whisper extras, `hypothesis` in dev), so
-push-to-deploy returns `needs_manual` (exceptional lane, staged shared-gateway
-cutover). The fork's declared version is `1.0.3`.
+`v1.0.4`.
+The previous cutoff was `0d1146454c1f98757ec420f14ab480c29dc8367e` (`v1.0.3`).
+Scored against `v1.0.4` on 2026-12-16 (Joi Watch). One file conflicted:
+`.github/workflows/desktop-bundle-smoke.yml` (upstream moved the x64 Windows
+MSIX leg to GitHub-hosted `windows-2025`; the fork's NousResearch owner guard
+was kept with that label, and the fork fallback now picks `windows-11-arm` for
+arm64 so `tests/ci/test_msix_launch_runners.py` holds). The same guard was
+re-applied to the new `install-e2e-windows-bundled.yml` leg. `deploy-site.yml`
+stays on its upstream label because its job is gated to
+`NousResearch/hermes-agent`. All eight KEEP items merged cleanly (no KEEP file
+conflicted; every fork-added line in the 58 overlay files survives). The tag
+adds no `_config_version` migration and removes `gateway/pool_claim.py`,
+`hermes_cli/web_routers/pool_claim.py` and `hermes_cli/shared_profile_warning.py`;
+no KEEP or local code references them. `pyproject.toml` changes only by a
+pytest `faulthandler_timeout`; no dependency or extra changes. The fork's
+declared version is `1.0.4`.
 
 v1.0.0 upgrade notes that touch this host: legacy body-only
 `X-Webhook-Signature` webhook deliveries are rejected with 401 (senders must
