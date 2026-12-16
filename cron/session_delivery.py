@@ -2,7 +2,7 @@
 
 Desktop/TUI/CLI-created cron jobs have no gateway ``{platform, chat_id}`` to
 route through — their origin is a *session-kind* origin (see
-``tools/cronjob_tools.py::_origin_from_env``): the durable ``SessionDB`` row
+``tools/cronjob_tools.py::_origin_from_env``): the durable session row
 id that created the job. This module appends cron output directly into that
 row (or its live compression-continuation tip), guards against duplicate
 delivery on retries/reconnects, and publishes a session-scoped realtime event
@@ -10,7 +10,7 @@ so Desktop/TUI can mark it unread and fire a native notification.
 
 Deliberately standalone: importable and usable from a plain ``hermes cron
 run`` process with no gateway/tui_gateway running at all. Uses
-``hermes_state.SessionDB`` directly rather than any SessionStore/adapter
+the profile's session store (``persistence_assembly``) directly rather than any SessionStore/adapter
 machinery — mirrors the standalone-first design of ``gateway/mirror.py``.
 
 Never mints a new session: a missing/invalid target is a scoped delivery
@@ -58,7 +58,7 @@ def _connect() -> sqlite3.Connection:
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:
-    from hermes_state import apply_wal_with_fallback
+    from sqlite_support import apply_wal_with_fallback
 
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
@@ -156,15 +156,16 @@ def deliver_cron_output_to_session(
             return None
 
     try:
-        from hermes_state import SessionDB
+        from persistence.conversation.messages import NewMessage
+        from persistence_assembly import open_persistence, profile_scope
     except Exception as e:
-        return f"session delivery failed: could not import SessionDB: {e}"
+        return f"session delivery failed: could not import the session store: {e}"
 
-    db = SessionDB()
+    db = open_persistence(profile_scope())
     try:
         target_session_id = session_id
         try:
-            tip = db.get_compression_tip(session_id)
+            tip = db.lineage.tip(session_id)
             if tip:
                 target_session_id = tip
         except Exception:
@@ -174,8 +175,8 @@ def deliver_cron_output_to_session(
                 job_id, session_id, exc_info=True,
             )
 
-        row = db.get_session(target_session_id)
-        if not row:
+        row = db.sessions.get(target_session_id)
+        if row is None:
             return (
                 f"stored session '{target_session_id}' not found — "
                 "skipping delivery (output saved in last_output)"
@@ -196,12 +197,14 @@ def deliver_cron_output_to_session(
         # alternation. display_kind/display_metadata are display-only and
         # are stripped from provider-bound payload copies on replay, so the
         # plain text below IS what a future model turn sees.
-        message_id = db.append_message(
-            session_id=target_session_id,
-            role="user",
-            content=content,
-            display_kind=CRON_DELIVERY_DISPLAY_KIND,
-            display_metadata=display_metadata,
+        message_id = db.messages.append(
+            target_session_id,
+            NewMessage.from_live({
+                "role": "user",
+                "content": content,
+                "display_kind": CRON_DELIVERY_DISPLAY_KIND,
+                "display_metadata": display_metadata,
+            }),
         )
     except Exception as e:
         logger.warning(
