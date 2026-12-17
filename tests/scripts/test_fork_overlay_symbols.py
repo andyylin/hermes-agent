@@ -35,6 +35,7 @@ _GUARDED_PATHS = (
     "cron/scheduler_delivery.py",
     "cron/session_delivery.py",
     "gateway/outbound/send.py",
+    "gateway/platforms/base.py",
     "gateway/session_message_events.py",
     "gateway/status.py",
     "hermes_cli/venv_sync.py",
