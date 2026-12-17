@@ -4321,9 +4321,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             from gateway.platforms.docker_media_paths import stage_docker_media
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return _ExtractedResponse(
-            text_content=text_content, images=images, media_files=media_files,
-            local_files=local_files, force_document_attachments=force_document_attachments,
-            pre_extract=pre_extract)
+            text_content=text_content, images=images, media_files=media_files, local_files=local_files,
+            force_document_attachments=force_document_attachments, pre_extract=pre_extract)
 
     async def _deliver_inline_media_response(
         self, response: str, event: MessageEvent, session_key: str, *, is_ephemeral_response: bool,

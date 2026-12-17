@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- upstream v1.0.6 file as tagged (2004 lines); the fork does not edit it
 """Gateway-owned live sessions and canonical durable FIFO scheduling.
 
 Only the runtime bootstrap holding profile ownership may initialize this service.

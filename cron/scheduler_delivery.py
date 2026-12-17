@@ -1397,11 +1397,9 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
-    if str(t.platform_name).lower() == "email":
-        email_subject = _format_cron_email_subject(t.job)
-        if email_subject:
-            route_metadata.update(email_subject)
-            media_metadata.update(email_subject)
+    if str(t.platform_name).lower() == "email" and (email_subject := _format_cron_email_subject(t.job)):
+        route_metadata.update(email_subject)
+        media_metadata.update(email_subject)
 
     _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)  # relay caches are cold after a restart
     if t.is_relay and t.shared_routes:
