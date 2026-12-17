@@ -746,6 +746,7 @@
     "tools/environments/hosted_scope.py inspect.signature": 1,
     "tools/mcp_tool.py inspect.signature": 1,
     "tools/registry.py inspect.signature": 1,
+    "tools/send_message_tool.py inspect.signature": 1,
     "tools/terminal_tool_backends.py inspect.signature": 1,
     "tools/terminal_tool_lifecycle.py inspect.signature": 1,
     "tui_gateway/session_compression.py inspect.signature": 1
