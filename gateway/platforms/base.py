@@ -4296,7 +4296,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _extract_inline_delivery_step(
         self, step: _InlineMediaDeliveryStep, event: MessageEvent, session_key: str, *,
-        is_ephemeral_response: bool, force_document_attachments: bool, pre_extract: str,
+        is_ephemeral_response: bool, force_document_attachments: bool, pre_extract: str, cleanup=None,
     ) -> _ExtractedResponse:
         """Extract deliverables for one inline-MEDIA step (segment text without re-scanning MEDIA tags)."""
         text_content = step.text
@@ -4310,8 +4310,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     local_files, text_content = self.extract_local_files(text_content)
                     local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
             media_files = self.filter_media_delivery_paths(list(step.media_files), session_key=session_key)
-            from gateway.platforms.docker_media_paths import hand_back_unreadable_media
-            await hand_back_unreadable_media([path for path, _ in media_files] + local_files)
         history = (await self._bounded_history_media_paths_for_session(session_key) if local_files else None)
         if history:
             suppressed = [path for path in local_files if path in history]
@@ -4319,6 +4317,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 logger.info("[%s] Suppressing %d bare local file path(s) already delivered in "
                             "this session: %s", self.name, len(suppressed), suppressed)
                 local_files = [path for path in local_files if path not in history]
+        with self._media_delivery_scope(event.source):
+            from gateway.platforms.docker_media_paths import stage_docker_media
+            media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return _ExtractedResponse(
             text_content=text_content, images=images, media_files=media_files,
             local_files=local_files, force_document_attachments=force_document_attachments,
@@ -4327,14 +4328,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _deliver_inline_media_response(
         self, response: str, event: MessageEvent, session_key: str, *, is_ephemeral_response: bool,
         ephemeral_ttl: int, metadata: dict[str, Any], tts_caption_delivered: bool,
-        record_delivery: Callable, steps: list[_InlineMediaDeliveryStep],
+        record_delivery: Callable, steps: list[_InlineMediaDeliveryStep], cleanup=None,
     ) -> None:
         """Deliver a lesson-style reply: text and MEDIA attachments interleaved in document order."""
         force_document = "[[as_document]]" in response
         for step in steps:
             extracted = await self._extract_inline_delivery_step(
                 step, event, session_key, is_ephemeral_response=is_ephemeral_response,
-                force_document_attachments=force_document, pre_extract=response)
+                force_document_attachments=force_document, pre_extract=response, cleanup=cleanup)
             if extracted.text_content and not tts_caption_delivered:
                 await self._send_final_text(
                     event, session_key, extracted.text_content, metadata,
@@ -4458,7 +4459,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                         response, event, session_key, is_ephemeral_response=is_ephemeral_response,
                         ephemeral_ttl=_ephemeral_ttl, metadata=_final_thread_metadata,
                         tts_caption_delivered=_tts_caption_delivered, record_delivery=_record_delivery,
-                        steps=inline_steps)
+                        steps=inline_steps, cleanup=cleanup)
                 else:
                     if text_content and not _tts_caption_delivered and not voice_only:
                         await self._send_final_text(

@@ -149,3 +149,40 @@ async def test_each_text_segment_uses_send_final_ledgered(tmp_path, monkeypatch)
     await adapter._process_message_background(_event(), build_session_key(_event().source))
 
     assert [call.args[2] for call in ledgered.await_args_list] == ["Example.", "Your turn."]
+
+@pytest.mark.asyncio
+async def test_inline_steps_stage_docker_media_with_the_turn_cleanup(tmp_path, monkeypatch):
+    """v1.0.6 replaced ``hand_back_unreadable_media`` with ``stage_docker_media``; the inline
+    lesson path must stage too (with the turn's cleanup stack) or Docker attachments are sent
+    from paths the sandbox can revoke, and the removed helper raises ImportError mid-turn."""
+    a = tmp_path / "a.png"
+    b = tmp_path / "b.png"
+    staged_dir = tmp_path / "staged"
+    staged_dir.mkdir()
+    for src in (a, b):
+        src.write_bytes(b"\x89PNG\r\n\x1a\n")
+        (staged_dir / src.name).write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (tmp_path,))
+    cleanups: list = []
+
+    def swap(path: str) -> str:
+        return str(staged_dir / path.rsplit("/", 1)[-1]) if path in (str(a), str(b)) else path
+
+    async def fake_stage(media_files, local_files, cleanup):
+        cleanups.append(cleanup)
+        return [(swap(p), v) for p, v in media_files], [swap(p) for p in local_files]
+
+    monkeypatch.setattr("gateway.platforms.docker_media_paths.stage_docker_media", fake_stage)
+    adapter = _OrderTrackingAdapter()
+    adapter._message_handler = AsyncMock(return_value=f"Example.\nMEDIA:{a}\nYour turn.\nMEDIA:{b}")
+    monkeypatch.setattr(adapter, "filter_media_delivery_paths", lambda files, session_key="": files)
+
+    await adapter._process_message_background(_event(), build_session_key(_event().source))
+
+    assert adapter.delivery_log == [
+        ("text", "Example."),
+        ("images", [str(staged_dir / "a.png")]),
+        ("text", "Your turn."),
+        ("images", [str(staged_dir / "b.png")]),
+    ]
+    assert cleanups and all(c is not None for c in cleanups)
