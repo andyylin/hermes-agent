@@ -374,7 +374,11 @@ class MattermostAdapter(BasePlatformAdapter):
         root_id = payload.get("root_id")
         if not root_id:
             return
-        data = await self._api_get(f"posts/{root_id}")
+        try:
+            data = await self._api_get(f"posts/{root_id}")
+        except Exception:
+            logger.warning("Mattermost: thread channel lookup failed; posting with the caller channel")
+            return
         if not isinstance(data, dict) or not data.get("channel_id"):
             return
         thread_channel = str(data["channel_id"])
@@ -1028,7 +1032,7 @@ async def _standalone_fetch_post(
                 return {}
             data = await resp.json()
             return data if isinstance(data, dict) else {}
-    except aiohttp.ClientError:
+    except (aiohttp.ClientError, json.JSONDecodeError, TypeError, ValueError):
         return {}
 
 
@@ -1041,16 +1045,20 @@ async def _standalone_align_thread_channel(
     thread_id: str,
     req_kw: dict[str, Any],
 ) -> None:
-    post = await _standalone_fetch_post(session, base_url, headers, thread_id, req_kw)
-    payload["root_id"] = _mattermost_thread_root_from_post(post, thread_id)
-    channel = post.get("channel_id")
-    if not channel:
-        return
-    thread_channel = str(channel)
-    if thread_channel != str(caller_channel_id):
-        logger.warning(
-            "Mattermost: caller channel_id did not match the thread channel; using the thread's channel")
-    payload["channel_id"] = thread_channel
+    try:
+        post = await _standalone_fetch_post(session, base_url, headers, thread_id, req_kw)
+        payload["root_id"] = _mattermost_thread_root_from_post(post, thread_id)
+        channel = post.get("channel_id")
+        if not channel:
+            return
+        thread_channel = str(channel)
+        if thread_channel != str(caller_channel_id):
+            logger.warning(
+                "Mattermost: caller channel_id did not match the thread channel; using the thread's channel")
+        payload["channel_id"] = thread_channel
+    except Exception:
+        logger.warning("Mattermost: thread channel lookup failed; posting with the caller channel")
+        payload.setdefault("root_id", thread_id)
 
 
 async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Optional[str] = None,
