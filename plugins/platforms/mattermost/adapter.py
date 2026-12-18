@@ -1113,13 +1113,13 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
 
             async def _create_post() -> tuple[int, str, dict[str, Any]]:
                 async with session.post(posts_url, headers=headers, json=payload, **_req_kw) as resp:
-                    body = await resp.text()
                     if resp.status in {200, 201}:
                         try:
-                            parsed = json.loads(body) if body else {}
-                        except json.JSONDecodeError:
+                            parsed = await resp.json()
+                        except (json.JSONDecodeError, TypeError, ValueError):
                             parsed = {}
-                        return resp.status, body, parsed if isinstance(parsed, dict) else {}
+                        return resp.status, "", parsed if isinstance(parsed, dict) else {}
+                    body = await resp.text()
                     return resp.status, body, {}
 
             status, body, data = await _create_post()
