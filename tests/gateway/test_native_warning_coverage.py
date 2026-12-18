@@ -218,6 +218,8 @@ async def test_mattermost_thread_fallback_keeps_requested_result(policy, caplog)
     frames = []
 
     async def api(method, path, payload=None):
+        if method == "GET" or payload is None:
+            return {}
         frames.append(dict(payload))
         if "root_id" in payload:
             adapter._last_post_status = 404

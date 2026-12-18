@@ -102,6 +102,38 @@ def _post_result(data: dict[str, Any], error: str) -> SendResult:
     return SendResult(success=True, message_id=data["id"])
 
 
+def _mattermost_error_id_from_body(body: str) -> str:
+    if not body:
+        return ""
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict):
+            return str(parsed.get("id") or "")
+    except (json.JSONDecodeError, TypeError):
+        pass
+    if "api.context.permissions.app_error" in body:
+        return "api.context.permissions.app_error"
+    return ""
+
+
+def _is_permissions_app_error(status: Optional[int], body: str) -> bool:
+    return status == 403 and _mattermost_error_id_from_body(body) == "api.context.permissions.app_error"
+
+
+def _post_failure_message(fallback: str, status: Optional[int], body: str, *, threaded: bool) -> str:
+    if not threaded:
+        return fallback
+    err_id = _mattermost_error_id_from_body(body)
+    return f"{fallback}: {err_id}" if err_id else fallback
+
+
+def _mattermost_thread_root_from_post(post: dict[str, Any], fallback: str) -> str:
+    if not post:
+        return fallback
+    root = post.get("root_id")
+    return str(root) if root else str(post.get("id") or fallback)
+
+
 def _url_filename(url: str, fallback: str) -> str:
     return url.rsplit("/", 1)[-1].split("?")[0] or fallback
 
@@ -326,6 +358,35 @@ class MattermostAdapter(BasePlatformAdapter):
         return (any(marker in body for marker in ("root_id", "rootid", "root id", "thread", "post"))
                 and any(marker in body for marker in ("invalid", "not found", "does not exist", "missing")))
 
+    def _last_post_is_permissions_app_error(self) -> bool:
+        return _is_permissions_app_error(self._last_post_status, self._last_post_error or "")
+
+    def _create_post_error_label(self) -> str:
+        return _post_failure_message(
+            "Failed to create post",
+            self._last_post_status,
+            self._last_post_error or "",
+            threaded=getattr(self, "_last_post_was_threaded", False),
+        )
+
+    async def _align_channel_for_threaded_post(self, caller_channel_id: str, payload: dict[str, Any]) -> None:
+        """Point channel_id at the thread's real channel when posting a reply."""
+        root_id = payload.get("root_id")
+        if not root_id:
+            return
+        try:
+            data = await self._api_get(f"posts/{root_id}")
+        except Exception:
+            logger.exception("Mattermost: thread channel lookup failed; posting with the caller channel")
+            return
+        if not isinstance(data, dict) or not data.get("channel_id"):
+            return
+        thread_channel = str(data["channel_id"])
+        if thread_channel != str(caller_channel_id):
+            logger.warning(
+                "Mattermost: caller channel_id did not match the thread channel; using the thread's channel")
+        payload["channel_id"] = thread_channel
+
     def _typing_parent_id_from_metadata(self, metadata: _Metadata) -> Optional[str]:
         """CRT typing needs parent_id (thread root); channel-only typing is invisible in threads."""
         if not isinstance(metadata, dict):
@@ -339,7 +400,13 @@ class MattermostAdapter(BasePlatformAdapter):
     async def _post_preserving_thread(
         self, chat_id: str, payload: dict[str, Any], metadata: _Metadata) -> dict[str, Any]:
         """Post once, optionally falling back flat for final notify content."""
+        self._last_post_was_threaded = bool(payload.get("root_id"))
+        if payload.get("root_id"):
+            await self._align_channel_for_threaded_post(chat_id, payload)
         data = await self._api_post("posts", payload)
+        if (not data and payload.get("root_id") and self._last_post_is_permissions_app_error()):
+            await self._align_channel_for_threaded_post(chat_id, payload)
+            data = await self._api_post("posts", payload)
         if (data or "root_id" not in payload or not (isinstance(metadata, dict) and metadata.get("notify"))
                 or not self._last_post_failure_is_broken_thread_root()):
             return data
@@ -491,7 +558,7 @@ class MattermostAdapter(BasePlatformAdapter):
         for index, chunk in enumerate(self.truncate_message(formatted, MAX_POST_LENGTH)):
             result = _post_result(
                 await self._post_message(chat_id, chunk, reply_to, metadata, mention_ok=index == 0),
-                "Failed to create post")
+                self._create_post_error_label())
             if not result.success:
                 break
         return result
@@ -949,6 +1016,51 @@ class MattermostAdapter(BasePlatformAdapter):
 
 # --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---
 
+
+async def _standalone_fetch_post(
+    session: Any, base_url: str, headers: dict[str, str], post_id: str, req_kw: dict[str, Any],
+) -> dict[str, Any]:
+    import aiohttp
+    try:
+        async with session.get(
+            f"{base_url}/api/v4/posts/{post_id}",
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=30),
+            **req_kw,
+        ) as resp:
+            if resp.status >= 400:
+                return {}
+            data = await resp.json()
+            return data if isinstance(data, dict) else {}
+    except (aiohttp.ClientError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+async def _standalone_align_thread_channel(
+    session: Any,
+    base_url: str,
+    headers: dict[str, str],
+    caller_channel_id: str,
+    payload: dict[str, Any],
+    thread_id: str,
+    req_kw: dict[str, Any],
+) -> None:
+    try:
+        post = await _standalone_fetch_post(session, base_url, headers, thread_id, req_kw)
+        payload["root_id"] = _mattermost_thread_root_from_post(post, thread_id)
+        channel = post.get("channel_id")
+        if not channel:
+            return
+        thread_channel = str(channel)
+        if thread_channel != str(caller_channel_id):
+            logger.warning(
+                "Mattermost: caller channel_id did not match the thread channel; using the thread's channel")
+        payload["channel_id"] = thread_channel
+    except Exception:
+        logger.exception("Mattermost: thread channel lookup failed; posting with the caller channel")
+        payload.setdefault("root_id", thread_id)
+
+
 async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Optional[str] = None,
                            media_files: Optional[list] = None, force_document: bool = False) -> dict[str, Any]:
     """Send via the Mattermost v4 REST API without a live gateway adapter (out-of-process cron).
@@ -974,13 +1086,18 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
     try:  # one ClientSession (with proxy) covers the optional uploads + final post
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(proxy)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), **_sess_kw) as session:
+            payload: dict[str, Any] = _with_mentions_disabled({"channel_id": chat_id, "message": message})
+            if thread_id:
+                await _standalone_align_thread_channel(
+                    session, base_url, headers, chat_id, payload, str(thread_id), _req_kw)
+            upload_channel = str(payload.get("channel_id") or chat_id)
             file_ids: list[str] = []
             for media in media_files or []:
                 file_path = media.get("path") if isinstance(media, dict) else media
                 if not file_path or not os.path.exists(file_path):
                     continue
                 form = aiohttp.FormData()
-                form.add_field("channel_id", chat_id)  # required so the server can attribute the upload
+                form.add_field("channel_id", upload_channel)  # required so the server can attribute the upload
                 form.add_field("files", await asyncio.to_thread(Path(file_path).read_bytes),
                                filename=os.path.basename(file_path))
                 async with session.post(f"{base_url}/api/v4/files", data=form, headers=upload_headers,
@@ -990,17 +1107,36 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
                         return send_error(f"Mattermost file upload failed ({upload_resp.status}): {body[:400]}")
                     upload_data = await upload_resp.json()
                     file_ids.extend(info["id"] for info in upload_data.get("file_infos", []) if info.get("id"))
-            payload: dict[str, Any] = {"channel_id": chat_id, "message": message}
-            if thread_id:
-                payload["root_id"] = thread_id
             if file_ids:
                 payload["file_ids"] = file_ids
-            async with session.post(f"{base_url}/api/v4/posts", headers=headers, json=payload, **_req_kw) as resp:
-                if resp.status not in {200, 201}:
+            posts_url = f"{base_url}/api/v4/posts"
+
+            async def _create_post() -> tuple[int, str, dict[str, Any]]:
+                async with session.post(posts_url, headers=headers, json=payload, **_req_kw) as resp:
+                    if resp.status in {200, 201}:
+                        try:
+                            parsed = await resp.json()
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            parsed = {}
+                        return resp.status, "", parsed if isinstance(parsed, dict) else {}
                     body = await resp.text()
-                    return send_error(f"Mattermost API error ({resp.status}): {body[:400]}")
-                data = await resp.json()
-            return {"success": True, "platform": "mattermost", "chat_id": chat_id, "message_id": data.get("id")}
+                    return resp.status, body, {}
+
+            status, body, data = await _create_post()
+            if (status not in {200, 201} and thread_id and _is_permissions_app_error(status, body)):
+                await _standalone_align_thread_channel(
+                    session, base_url, headers, chat_id, payload, str(thread_id), _req_kw)
+                status, body, data = await _create_post()
+            if status not in {200, 201}:
+                err_id = _mattermost_error_id_from_body(body)
+                suffix = f": {err_id}" if thread_id and err_id else ""
+                return send_error(f"Mattermost API error ({status}){suffix}: {body[:400]}")
+            return {
+                "success": True,
+                "platform": "mattermost",
+                "chat_id": payload.get("channel_id", chat_id),
+                "message_id": data.get("id"),
+            }
     except aiohttp.ClientError as exc:  # the text may echo the proxy URL: it reaches the model
         return send_error(f"Mattermost send failed (network): {describe_proxy_error(exc, proxy) or exc}")
     except Exception as exc:

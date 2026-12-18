@@ -86,7 +86,11 @@ class TestSendMattermost:
         call_kwargs = session.post.call_args
         assert call_kwargs[0][0] == "https://mm.example.com/api/v4/posts"
         assert call_kwargs[1]["headers"]["Authorization"] == "Bearer tok-abc"
-        assert call_kwargs[1]["json"] == {"channel_id": "channel1", "message": "hello"}
+        assert call_kwargs[1]["json"] == {
+            "channel_id": "channel1",
+            "message": "hello",
+            "props": {"disable_mentions": True},
+        }
 
 
     def test_env_var_fallback(self):
