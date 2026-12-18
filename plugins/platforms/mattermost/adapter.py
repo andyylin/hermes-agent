@@ -377,7 +377,7 @@ class MattermostAdapter(BasePlatformAdapter):
         try:
             data = await self._api_get(f"posts/{root_id}")
         except Exception:
-            logger.warning("Mattermost: thread channel lookup failed; posting with the caller channel")
+            logger.exception("Mattermost: thread channel lookup failed; posting with the caller channel")
             return
         if not isinstance(data, dict) or not data.get("channel_id"):
             return
@@ -1057,7 +1057,7 @@ async def _standalone_align_thread_channel(
                 "Mattermost: caller channel_id did not match the thread channel; using the thread's channel")
         payload["channel_id"] = thread_channel
     except Exception:
-        logger.warning("Mattermost: thread channel lookup failed; posting with the caller channel")
+        logger.exception("Mattermost: thread channel lookup failed; posting with the caller channel")
         payload.setdefault("root_id", thread_id)
 
 
