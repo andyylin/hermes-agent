@@ -9,33 +9,40 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`
-(`v1.0.6`). The annotated tag object is
-`adeacc77faed724d112379f8326e1b2f22915a6b`. Exact-SHA CI and review
+Frozen upstream cutoff: `364f6582025d4c9c85690e1030924699f175b02d`
+(`v1.0.7`). The annotated tag object is
+`af27ee1fbc1509659c91463628c3d25b3684e2c2`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
-`35b92bae657ade166e9fc0fddbe34442c97eb4ca`. `v1.0.4` is already an
-ancestor (#91 was a merge commit) and `v1.0.5` is an ancestor of `v1.0.6`, so
-no `-s ours` step was needed. Merge this PR with a merge commit (not squash)
-so the next tag's merge base is `v1.0.6`.
-The previous cutoff was `3158e0779add50282a6fa69e16e4eb2a26a9a623` (`v1.0.4`).
-Scored against `v1.0.6` on 2026-12-17 (Joi Watch). Two files conflicted, both
-resolved preserving KEEP: `cron/scheduler_delivery.py` (KEEP 2 cron email subject
-metadata stays ahead of the origin discriminators; upstream's new relay
-`profile` route metadata for shared routes follows it) and
-`gateway/platforms/base.py` (the fork's ordered inline-MEDIA occurrence scan is
-kept; upstream's `_media_tag_matches` real-backup-filename matcher replaces the
-raw `MEDIA_TAG_CLEANUP_RE.finditer` in both fork scan sites). v1.0.6 removed
-`docker_media_paths.hand_back_unreadable_media` in favour of
-`stage_docker_media(media, local, cleanup)`; the fork inline-MEDIA delivery step
-still imported it, so it now stages with the turn's cleanup stack, and
-`gateway/platforms/base.py` joined the fork-overlay guarded paths so
-`tests/scripts/test_fork_overlay_imports.py` fails on that class. No other
-removed name is referenced by KEEP or local code. The tag adds no
-`_config_version` migration (59 before and after). `pyproject.toml` changes only by
-adding the `hermes_secret_port` package to the setuptools include list; no
-dependency or extra changes. The fork's declared version is `1.0.6`
-(bumped in `pyproject.toml`; upstream ships `0.0.0` there).
+`e8bb750cbd3c44ab045618bf9677601b6cce9ad1`. `v1.0.6` is already an
+ancestor (#92 was a merge commit), so no `-s ours` step was needed. Merge
+this PR with a merge commit (not squash) so the next tag's merge base is
+`v1.0.7`.
+The previous cutoff was `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` (`v1.0.6`).
+Scored against `v1.0.7` on 2026-12-19 (Joi Watch). Three files conflicted, all
+resolved preserving fork behavior: `hermes_cli/version_info.py` (upstream
+rewrote the release lookup around `_merged_release`; the fork's declared-version
+rule is re-applied on top, so the `0.0.0` placeholder is never a release and a
+declared pyproject version newer than the newest merged semver tag still wins),
+`tests/agent/prompt_cache_lifecycle/test_warmer_races.py` (upstream `_reaches`
+already bounds the race-point wait at 60 s, covering the fork small-runner wait)
+and `tests/gateway/test_journey_compress_restart_fifo.py` (upstream batches the
+followers into one turn; the fork lean-tail assertion is kept on the batched
+wire). PR #93 (Mattermost thread replies when `channel_id` is a post id) is not
+in `v1.0.7`; `plugins/platforms/mattermost/adapter.py` and its tests are
+byte-identical to pre-merge `main`. No KEEP file conflicted. `v1.0.7` removes
+no files; the removed helper names are unreferenced by KEEP, the worktree and
+local `~/.hermes/scripts`/`plugins`. The tag adds no `_config_version`
+migration (59 before and after). `pyproject.toml` changes only the declared
+version and a comment, `uv.lock` bumps `filelock` 4.2.6 to 4.3.2, and
+`pm/lock.json` moves Node 26.12.1 to 26.15.1; no dependency or extra is added
+or removed. The fork's declared version is `1.0.7`.
+
+v1.0.6 merge notes (kept for history): two files conflicted then,
+`cron/scheduler_delivery.py` (KEEP 2 cron email subject metadata stays ahead of
+the origin discriminators) and `gateway/platforms/base.py` (the fork's ordered
+inline-MEDIA occurrence scan is kept; the fork inline-MEDIA step moved from the
+removed `hand_back_unreadable_media` to `stage_docker_media`).
 
 v1.0.4 merge notes (kept for history): one file conflicted then,
 `.github/workflows/desktop-bundle-smoke.yml`; the NousResearch owner guard was
