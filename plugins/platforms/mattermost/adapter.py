@@ -1219,6 +1219,30 @@ def _is_connected(config=None) -> bool:
     return bool(str(url).strip() and str(token).strip())
 
 
+def _parse_target_ref(target_ref: str) -> tuple[str, Optional[str]]:
+    """``parse_target_ref_fn``: ``<channel>`` or ``<channel>:<thread>`` → ``(channel_id, thread_id)``.
+
+    Mattermost channel and post IDs never contain ``:``. Malformed refs raise so
+    ``entry_parsed_target`` returns an error: Mattermost is still a builtin
+    ``Platform`` member, so cron's ``pass_unresolved_references`` would otherwise
+    hand ``channel:thread`` to the adapter as ``chat_id``.
+    """
+    stripped = str(target_ref or "").strip()
+    if not stripped:
+        raise ValueError("empty Mattermost target")
+    if stripped.count(":") > 1:
+        raise ValueError("Mattermost target has extra ':' segments")
+    channel, sep, thread = stripped.partition(":")
+    channel, thread = channel.strip(), thread.strip()
+    if not channel or any(ch.isspace() for ch in channel):
+        raise ValueError("invalid Mattermost channel id")
+    if not sep:
+        return channel, None
+    if not thread or any(ch.isspace() for ch in thread):
+        raise ValueError("invalid Mattermost thread id")
+    return channel, thread
+
+
 # System-prompt platform hint (PlatformEntry.platform_hint); cached-prompt bytes, keep stable.
 _PLATFORM_HINT = (
     "You are in a Mattermost workspace communicating with your user. Mattermost renders standard "
@@ -1242,6 +1266,7 @@ def register(ctx) -> None:
         install_hint="pip install aiohttp", setup_fn=interactive_setup,
         apply_yaml_config_fn=_apply_yaml_config,  # YAML→env bridge (see _YAML_BRIDGE)
         cron_deliver_env_var="MATTERMOST_HOME_CHANNEL",
+        parse_target_ref_fn=_parse_target_ref,  # mattermost:<channel>[:<thread>]
         standalone_sender_fn=_standalone_send,  # out-of-process cron; without it `deliver=mattermost` fails
         max_message_length=MAX_POST_LENGTH, emoji="💬", allow_update_command=True,
         platform_hint=_PLATFORM_HINT,
