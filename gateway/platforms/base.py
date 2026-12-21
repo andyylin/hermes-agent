@@ -2801,9 +2801,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     sender, url_kw = self.send_animation, {"animation_url": image_url}
                 else:
                     sender, url_kw = self.send_image, {"image_url": image_url}
-                img_result = await sender(
-                    chat_id=chat_id, **url_kw, caption=alt_text or None, reply_to=reply_to,
-                    metadata=metadata)
+                url_kw["reply_to"] = reply_to  # KEEP 7: MEDIA stays in the originating thread
+                img_result = await sender(chat_id=chat_id, **url_kw, caption=alt_text or None, metadata=metadata)
                 shown = shown or img_result.success or bool(isinstance(r := img_result.raw_response, dict) and r.get("failure_notice_sent"))
                 if not img_result.success:
                     logger.error("[%s] Failed to send image: %s", self.name, img_result.error)
@@ -4124,8 +4123,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self, event: MessageEvent, images: list, metadata: dict[str, Any], human_delay: float,
         record_delivery: Callable, *, reply_to: Optional[str] = None) -> None:
         """Batch-send images; a failure is logged (never raised), recorded, and noticed unless a link/notice went out.
-        ``reply_to`` keeps the batch in the originating thread. The batch result feeds
-        ``record_delivery`` so media-only turns report their real outcome instead of FAILURE."""
+        ``reply_to`` keeps the batch in the originating thread; the result feeds ``record_delivery``."""
         try:
             if reply_to is None:
                 reply_to = _reply_anchor_for_event(event)
