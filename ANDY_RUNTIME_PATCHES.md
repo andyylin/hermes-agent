@@ -9,10 +9,35 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `364f6582025d4c9c85690e1030924699f175b02d`
-(`v1.0.7`). The annotated tag object is
-`af27ee1fbc1509659c91463628c3d25b3684e2c2`. Exact-SHA CI and review
+Frozen upstream cutoff: `a6a705983d77be85fa50121eb5f7768f4f6c321d`
+(`v1.0.8`). The annotated tag object is
+`23d9d59566e36e5ac6c611ec73328ed4af73762c`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
+of that peeled commit onto pre-merge `main`
+`4d1db62729dd8b7ee22f59f9ef1ae2119433adaf`. `v1.0.7` is already an
+ancestor (#95 was a merge commit), so no `-s ours` step was needed. Merge
+this PR with a merge commit (not squash) so the next tag's merge base is
+`v1.0.8`.
+The previous cutoff was `364f6582025d4c9c85690e1030924699f175b02d` (`v1.0.7`).
+Scored against `v1.0.8` on 2026-12-21 (Joi Watch). Two files conflicted, both
+resolved keeping both sides: `gateway/platforms/base.py` (KEEP 7 `reply_to`
+threading on the per-image loop and `_send_image_batch` stays, together with
+v1.0.8 `shown` / `link_fallback` accounting and the failed-batch notice) and
+`plugins/platforms/mattermost/adapter.py` (KEEP 7 `reply_to` on the bundled
+post and its fallback, and the fork `owed` list, which excludes refused remote
+links exactly as upstream `retry` does, stay; v1.0.8 `linked` /
+`link_fallback` accounting is carried). `tests/gateway/test_v108_reply_to_link_fallback.py`
+guards both. `v1.0.8` turns `agent/shell_hooks.py` into the package
+`agent/shell_hooks/` (still exports `register_from_config`) and moves
+`agent/context_engine.py` to `agent/context_engine/contract.py` (the package
+re-exports `ContextEngine`); neither breaks KEEP or local scripts/plugins.
+No extra is removed. The tag adds the `_config_version` 60 migration, which
+resets saved `lsp.enabled: true` / `lsp.install_strategy: auto` defaults;
+Default config has no `lsp` section. Dependencies bump (certifi, pydantic,
+slack-sdk, numpy and others), so the cutover syncs deps. The fork's declared
+version is `1.0.8`.
+
+v1.0.7 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
 `e8bb750cbd3c44ab045618bf9677601b6cce9ad1`. `v1.0.6` is already an
 ancestor (#92 was a merge commit), so no `-s ours` step was needed. Merge
