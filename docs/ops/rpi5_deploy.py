@@ -53,8 +53,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rpi5_deploy_engine import (
     DeployConfig, DeployError, Deployer, Host, StateStore, apply_stop_timeout_override,
-    configured_stop_timeout, deploy_lock, live_tree_problems, reconcile_runtime_sha,
-    record_deployed_problems, remediate_stale_followers, result_problems, runtime_problems,
+    configured_stop_timeout, deploy_lock, frontend_and_dashboard_problems, live_tree_problems,
+    reconcile_runtime_sha, record_deployed_problems, refresh_frontends_and_dashboard,
+    remediate_stale_followers, result_problems, runtime_problems,
 )
 
 log = logging.getLogger("rpi5-deploy")
@@ -272,9 +273,15 @@ def cmd_drift(config: DeployConfig, *, fetch: bool, host: Optional[Host] = None)
             print(f"deploy in progress ({StateStore(config.deploy_dir).load().phase}); skipped")
             return 0
         resolved_host = host or Host(config)
-        deployer = Deployer(config, resolved_host, StateStore(config.deploy_dir))
+        store = StateStore(config.deploy_dir)
+        deployer = Deployer(config, resolved_host, store)
         remediate_stale_followers(deployer)
+        deployed = store.load().deployed_sha
+        if deployed:
+            refresh_frontends_and_dashboard(deployer, deployed)
         problems = drift_problems(config, resolved_host, fetch=fetch)
+        if deployed:
+            problems += frontend_and_dashboard_problems(deployer, deployed)
     report = {"checked_at": int(time.time()), "problems": problems}
     (config.deploy_dir / "drift.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for problem in problems:
@@ -334,7 +341,7 @@ def cmd_init(config: DeployConfig) -> int:
 
 
 def sudoers_text(config: DeployConfig, user: str, host: Optional[Host] = None) -> str:
-    from rpi5_deploy_engine import SYSTEMCTL
+    from rpi5_deploy_engine import DASHBOARD_DROPIN, DASHBOARD_UNIT, SYSTEMCTL
 
     commands = []
     resolved = Deployer(config, host or Host(config), StateStore(config.deploy_dir)).resolved_follower_units()
@@ -350,7 +357,16 @@ def sudoers_text(config: DeployConfig, user: str, host: Optional[Host] = None) -
             ]
     if not re.match(r"^[a-z_][a-z0-9_-]*$", user):
         raise DeployError(f"refusing user name {user!r}")
-    header = "# Rendered by docs/ops/rpi5_deploy.py render-install. Stop/start only, for the deploy listener.\n"
+    commands += [
+        f"{SYSTEMCTL} daemon-reload",
+        f"{SYSTEMCTL} restart {DASHBOARD_UNIT.name}",
+        f"/bin/mkdir -p {DASHBOARD_DROPIN.parent}",
+        f"/usr/bin/install -m 0644 {config.deploy_dir / '92-canonical-runtime.conf.tmp'} {DASHBOARD_DROPIN}",
+    ]
+    header = (
+        "# Rendered by docs/ops/rpi5_deploy.py render-install. "
+        "Stop/start of managed units, dashboard runtime-SHA pin, for the deploy listener.\n"
+    )
     return header + (f"{user} ALL=(root) NOPASSWD: " + ", ".join(commands) + "\n" if commands else "")
 
 

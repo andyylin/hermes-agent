@@ -42,6 +42,7 @@ import fnmatch
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -59,6 +60,11 @@ log = logging.getLogger("rpi5-deploy")
 PROBE = Path(__file__).resolve().with_name("rpi5_deploy_probe.py")
 PROBE_MODULE = "docs.ops.rpi5_deploy_probe"
 SYSTEMCTL = "/usr/bin/systemctl"
+DASHBOARD_DROPIN = Path(
+    "/etc/systemd/system/hermes-dashboard.service.d/92-canonical-runtime.conf"
+)
+FRONTEND_REBUILD_TIMEOUT = 1800.0
+_RUNTIME_SHA = re.compile(r"HERMES_RUNTIME_SHA=([^\s\"]+)")
 
 # The multiplexed gateway's clean shutdown is about 17s. A systemctl client that
 # returned in about 7s used to count as "refused to stop", and the listener then
@@ -173,6 +179,7 @@ class Unit:
     scope: str = "system"
 
 
+DASHBOARD_UNIT = Unit("hermes-dashboard.service")
 DEFAULT_FOLLOWER_UNIT = "hermes-webui.service"
 # Enablement values that mean this deploy does not start the unit.
 # ``gateway_verdict`` is the only reader; gateway units are not followers.
@@ -387,12 +394,56 @@ class Host:
         return _probe_payload(command, done)
 
     def launcher_probe(self, checkout: Path, command: str, *args: str,
-                       home: Optional[Path] = None) -> dict[str, Any]:
+                       home: Optional[Path] = None, timeout: float = 600) -> dict[str, Any]:
         """Run the probe through the checkout's own launcher: the runtime a restarted unit gets."""
         launcher = checkout / ".hermes" / "bin" / "hermes"
         done = self.run([str(launcher), "--run-module", PROBE_MODULE, "--checkout", str(checkout), command, *args],
-                        env=_probe_env(home))
+                        env=_probe_env(home), timeout=timeout)
         return _probe_payload(command, done)
+
+    def frontend_status(self) -> dict[str, Any]:
+        return self.launcher_probe(self.config.checkout, "frontend-status", timeout=120)
+
+    def rebuild_frontends(self, products: tuple[str, ...]) -> dict[str, Any]:
+        return self.launcher_probe(
+            self.config.checkout, "frontend-rebuild", *products, timeout=FRONTEND_REBUILD_TIMEOUT,
+        )
+
+    def dashboard_runtime_sha(self) -> Optional[str]:
+        try:
+            text = DASHBOARD_DROPIN.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return parse_dashboard_runtime_sha(text)
+
+    def write_dashboard_runtime_sha(self, sha: str) -> bool:
+        try:
+            existing = DASHBOARD_DROPIN.read_text(encoding="utf-8") if DASHBOARD_DROPIN.is_file() else ""
+        except OSError:
+            existing = ""
+        updated = render_dashboard_runtime_dropin(existing, sha)
+        if updated == existing and parse_dashboard_runtime_sha(existing) == sha:
+            return True
+        self.config.deploy_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.config.deploy_dir / "92-canonical-runtime.conf.tmp"
+        tmp.write_text(updated, encoding="utf-8")
+        mkdir = self.run(["sudo", "-n", "/bin/mkdir", "-p", str(DASHBOARD_DROPIN.parent)], timeout=60)
+        installed = self.run(
+            ["sudo", "-n", "/usr/bin/install", "-m", "0644", str(tmp), str(DASHBOARD_DROPIN)],
+            timeout=60,
+        )
+        tmp.unlink(missing_ok=True)
+        return mkdir.returncode == 0 and installed.returncode == 0
+
+    def daemon_reload(self) -> bool:
+        done = self.run(["sudo", "-n", SYSTEMCTL, "daemon-reload"], timeout=60)
+        return done.returncode == 0
+
+    def dashboard_is_active(self) -> bool:
+        return self.systemctl("is-active", DASHBOARD_UNIT)
+
+    def restart_dashboard(self) -> bool:
+        return self.restart_unit(DASHBOARD_UNIT)
 
     def _systemctl_argv(self, action: str, unit: Unit) -> list[str]:
         if unit.scope == "user":
@@ -687,6 +738,7 @@ class Deployer:
             if plan.sync_skills:
                 self._sync_skills(python)
             self._record_deployed(target, current, plan, restarted=False, python=python)
+            refresh_frontends_and_dashboard(self, target)
             followers = self._restart_followers()
             return Result(
                 "deployed", target, "applied without restart", plan.kind, plan.self_update, followers,
@@ -705,6 +757,7 @@ class Deployer:
             self._sync_skills(python)
         if self._healthy(python, target):
             self._record_deployed(target, current, plan, restarted=True, python=python)
+            refresh_frontends_and_dashboard(self, target)
             skip = self._followers_restarted_with_gateway()
             followers = self._restart_followers(skip=skip)
             return Result("deployed", target, "restarted", plan.kind, plan.self_update, followers)
@@ -725,6 +778,7 @@ class Deployer:
             )
         if moved and self._healthy(python, previous):
             self.store.update(runtime_sha=previous)
+            refresh_frontends_and_dashboard(self, previous)
             return Result("rolled_back", failed, f"deploy failed; {previous} restored")
         if not moved:
             return Result(
@@ -1287,6 +1341,84 @@ def stale_follower_units(host: Host, deployed_sha: str, followers: tuple[Unit, .
         if entered is None or entered < commit_at:
             stale.append(unit)
     return stale
+
+
+def parse_dashboard_runtime_sha(text: str) -> Optional[str]:
+    match = _RUNTIME_SHA.search(text or "")
+    return match.group(1) if match else None
+
+
+def render_dashboard_runtime_dropin(existing: str, sha: str) -> str:
+    """Set ``HERMES_RUNTIME_SHA`` while keeping every other line and the file's formatting."""
+    if not (existing or "").strip():
+        return f"[Service]\nEnvironment=HERMES_RUNTIME_SHA={sha}\n"
+    if _RUNTIME_SHA.search(existing):
+        return _RUNTIME_SHA.sub(f"HERMES_RUNTIME_SHA={sha}", existing, count=1)
+    text = existing if existing.endswith("\n") else existing + "\n"
+    if "[Service]" not in text:
+        text += "[Service]\n"
+    return text + f"Environment=HERMES_RUNTIME_SHA={sha}\n"
+
+
+def _stale_frontend_products(status: dict[str, Any]) -> tuple[str, ...]:
+    stale = []
+    if status.get("web_stale"):
+        stale.append("web")
+    if status.get("webapp_stale"):
+        stale.append("webapp")
+    return tuple(stale)
+
+
+def refresh_frontends_and_dashboard(deployer: Deployer, sha: str) -> None:
+    """Rebuild stale UI bundles, pin the dashboard runtime SHA, restart dashboard if it is up."""
+    host = deployer.host
+    rebuilt = False
+    pin_changed = False
+    try:
+        status = host.frontend_status()
+    except DeployError as exc:
+        log.error("frontend freshness check failed: %s", exc)
+        status = {}
+    stale = _stale_frontend_products(status)
+    if stale:
+        try:
+            host.rebuild_frontends(stale)
+            rebuilt = True
+        except DeployError as exc:
+            log.error("frontend rebuild failed: %s", exc)
+    current = host.dashboard_runtime_sha()
+    if current != sha:
+        if host.write_dashboard_runtime_sha(sha):
+            pin_changed = True
+            if not host.daemon_reload():
+                log.error("systemctl daemon-reload failed after updating HERMES_RUNTIME_SHA")
+        else:
+            log.error("could not update dashboard HERMES_RUNTIME_SHA to %s", sha)
+    if (rebuilt or pin_changed) and host.dashboard_is_active():
+        if not host.restart_dashboard():
+            log.error("hermes-dashboard.service restart failed")
+        else:
+            log.info("restarted active hermes-dashboard.service after frontend/runtime refresh")
+
+
+def frontend_and_dashboard_problems(deployer: Deployer, sha: str) -> list[str]:
+    """Stale dashboard/webapp builds and a dashboard runtime-SHA pin that is not *sha*."""
+    problems: list[str] = []
+    try:
+        status = deployer.host.frontend_status()
+    except DeployError as exc:
+        problems.append(f"could not read frontend freshness: {exc}")
+        status = {}
+    if status.get("web_stale"):
+        problems.append("stale dashboard build: hermes_cli/web_dist")
+    if status.get("webapp_stale"):
+        problems.append("stale webapp build: apps/desktop/dist-webapp")
+    pin = deployer.host.dashboard_runtime_sha()
+    if pin != sha:
+        problems.append(
+            f"dashboard HERMES_RUNTIME_SHA is {pin or 'unset'}, deployed is {sha}"
+        )
+    return problems
 
 
 def remediate_stale_followers(deployer: Deployer) -> dict[str, str]:
