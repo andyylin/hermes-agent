@@ -79,6 +79,29 @@ class FakeHost(eng.Host):
         self.pin_code_sha: Optional[str] = None
         self.main_pids = {"hermes-gateway.service": 1000}
         self.extra_gateways: list[dict] = []
+        self.runtime_sha_pin = self.running_sha
+
+    def frontend_status(self):
+        return {"ok": True, "web_stale": False, "webapp_stale": False}
+
+    def rebuild_frontends(self, products):
+        return {"ok": True, "web_stale": False, "webapp_stale": False}
+
+    def dashboard_runtime_sha(self):
+        return self.runtime_sha_pin
+
+    def write_dashboard_runtime_sha(self, sha):
+        self.runtime_sha_pin = sha
+        return True
+
+    def daemon_reload(self):
+        return True
+
+    def dashboard_is_active(self):
+        return False
+
+    def restart_dashboard(self):
+        return True
 
     def _is_gateway(self, unit: eng.Unit) -> bool:
         return unit.name == "hermes-gateway.service"

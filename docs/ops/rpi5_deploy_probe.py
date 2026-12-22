@@ -22,6 +22,10 @@ committed PM interpreter with ``sys.path`` pointed at one checkout:
   aiohttp, httpx2 and mcp, then resolves each ``--home``'s Bitwarden secrets the way gateway startup
   does (fresh cache, live ``bws``, stale encrypted cache on a transport
   failure). Reports counts and error kinds, never values.
+- ``frontend-status`` / ``frontend-rebuild``: dashboard ``hermes_cli/web_dist``
+  and Desktop ``apps/desktop/dist-webapp`` freshness through Hermes's own
+  helpers (``_web_ui_build_needed`` / ``_build_web_ui``,
+  ``source_product_current`` / ``prepare_webapp_renderer``).
 
 Output is one JSON object on stdout. Nothing here prints a credential.
 """
@@ -29,7 +33,9 @@ Output is one JSON object on stdout. Nothing here prints a credential.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
+import io
 import json
 import os
 import sys
@@ -225,6 +231,54 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return _emit({"ok": not failed, "failed": failed, "python": sys.executable, "secrets": secrets})
 
 
+def _frontend_status(root: Path) -> dict:
+    """Whether the dashboard UI and Desktop webapp bundles match this checkout."""
+    from hermes_cli.main_web_build import _web_ui_build_needed
+    from hermes_cli.source_build import source_product_current
+    from hermes_cli.webapp import webapp_bundle_stale, webapp_dist_dir
+
+    web_dir = root / "web"
+    web_stale = (web_dir / "package.json").is_file() and _web_ui_build_needed(web_dir)
+    dist = webapp_dist_dir(root)
+    webapp_script = root / "apps" / "desktop" / "scripts" / "build-webapp.mjs"
+    webapp_stale = webapp_script.is_file() and (
+        webapp_bundle_stale(dist) or not source_product_current(root, "webapp", dist)
+    )
+    return {"ok": True, "web_stale": bool(web_stale), "webapp_stale": bool(webapp_stale)}
+
+
+def cmd_frontend_status(args: argparse.Namespace) -> int:
+    return _emit(_frontend_status(Path(args.checkout)))
+
+
+def cmd_frontend_rebuild(args: argparse.Namespace) -> int:
+    """Rebuild stale dashboard and/or webapp bundles with Hermes's own helpers."""
+    root = Path(args.checkout)
+    products = set(args.product or ("web", "webapp"))
+    failed: list[str] = []
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured):
+        if "web" in products:
+            from hermes_cli.main_web_build import _build_web_ui
+
+            if not _build_web_ui(root / "web", fatal=False):
+                failed.append("web")
+        if "webapp" in products:
+            from hermes_cli.webapp import WebappBuildError, prepare_webapp_renderer
+
+            try:
+                prepare_webapp_renderer(root, explicit=True)
+            except (WebappBuildError, OSError, RuntimeError):
+                failed.append("webapp")
+    status = _frontend_status(root)
+    status["failed"] = failed
+    status["ok"] = not failed and not status["web_stale"] and not status["webapp_stale"]
+    log = captured.getvalue().strip()
+    if log:
+        status["log"] = log[-400:]
+    return _emit(status)
+
+
 COMMANDS = {
     "idle": cmd_idle,
     "homes": cmd_homes,
@@ -234,6 +288,8 @@ COMMANDS = {
     "skills-sync": cmd_skills_sync,
     "venv-python": cmd_venv_python,
     "preflight": cmd_preflight,
+    "frontend-status": cmd_frontend_status,
+    "frontend-rebuild": cmd_frontend_rebuild,
 }
 
 
@@ -249,8 +305,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("preflight").add_argument("--home", action="append", default=[])
     stamp = sub.add_parser("stamp")
     stamp.add_argument("--home", action="append", default=[], help="the one profile this deploy may migrate")
-    for name in ("homes", "skills-sync", "venv-python"):
+    for name in ("homes", "skills-sync", "venv-python", "frontend-status"):
         sub.add_parser(name)
+    rebuild = sub.add_parser("frontend-rebuild")
+    rebuild.add_argument("product", nargs="*", choices=("web", "webapp"))
     return parser
 
 
