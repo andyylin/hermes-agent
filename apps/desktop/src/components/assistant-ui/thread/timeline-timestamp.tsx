@@ -5,11 +5,10 @@ import type { FC } from 'react'
 import { cn } from '@/lib/utils'
 import { $displayTimestamps } from '@/store/display-timestamps'
 
-import { formatTimelineRange } from './timestamp'
+import { formatTimelineRange, roundTranscriptInstant } from './timestamp'
 
 const preciseDateTime = new Intl.DateTimeFormat(undefined, {
   day: 'numeric',
-  fractionalSecondDigits: 3,
   hour: 'numeric',
   minute: '2-digit',
   month: 'short',
@@ -52,8 +51,8 @@ export const TimelineTimestamp: FC<{
   const completedLabel = validCompletedAt === undefined ? '' : formatTimelineRange(validCompletedAt, undefined)
 
   const title = completed
-    ? `${preciseDateTime.format(started)} → ${preciseDateTime.format(completed)}`
-    : preciseDateTime.format(started)
+    ? `${preciseDateTime.format(roundTranscriptInstant(started))} → ${preciseDateTime.format(roundTranscriptInstant(completed))}`
+    : preciseDateTime.format(roundTranscriptInstant(started))
 
   return (
     <span

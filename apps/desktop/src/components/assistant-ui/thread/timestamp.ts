@@ -1,11 +1,15 @@
 import { fmtClock, fmtDayTime } from '@/lib/time'
 
 const fmtTimelineClock = new Intl.DateTimeFormat(undefined, {
-  fractionalSecondDigits: 3,
   hour: 'numeric',
   minute: '2-digit',
   second: '2-digit'
 })
+
+/** Nearest-second instant for transcript visible clocks and hover titles. */
+export function roundTranscriptInstant(date: Date): Date {
+  return new Date(Math.round(date.getTime() / 1000) * 1000)
+}
 
 const timelineDate = (seconds: number | undefined): Date | null => {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
@@ -14,10 +18,10 @@ const timelineDate = (seconds: number | undefined): Date | null => {
 
   const date = new Date(seconds * 1000)
 
-  return Number.isNaN(date.getTime()) ? null : date
+  return Number.isNaN(date.getTime()) ? null : roundTranscriptInstant(date)
 }
 
-/** Millisecond-precise local clock for transcript activity boundaries. */
+/** Local clock for transcript activity boundaries, rounded to the nearest second. */
 export function formatTimelineTimestamp(seconds: number | undefined): string {
   const date = timelineDate(seconds)
 

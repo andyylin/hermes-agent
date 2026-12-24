@@ -35,19 +35,30 @@ describe('formatMessageTimestamp', () => {
   })
 })
 
-describe('precise timeline timestamps', () => {
-  it('includes seconds and milliseconds for an event', () => {
-    const local = new Date(2026, 4, 1, 13, 2, 3, 456)
-    const formatted = formatTimelineTimestamp(local.getTime() / 1000)
+describe('timeline timestamps', () => {
+  const fmtRoundedTimeline = (local: Date) => {
+    const rounded = new Date(Math.round(local.getTime() / 1000) * 1000)
 
-    const expected = new Intl.DateTimeFormat(undefined, {
-      fractionalSecondDigits: 3,
+    return new Intl.DateTimeFormat(undefined, {
       hour: 'numeric',
       minute: '2-digit',
       second: '2-digit'
-    }).format(local)
+    }).format(rounded)
+  }
 
-    expect(formatted).toBe(expected)
+  it('keeps sub-half-second fractions on the same second', () => {
+    const local = new Date(2026, 4, 1, 13, 2, 3, 456)
+    expect(formatTimelineTimestamp(local.getTime() / 1000)).toBe(fmtRoundedTimeline(local))
+  })
+
+  it('rounds half a second up', () => {
+    const local = new Date(2026, 4, 1, 13, 2, 3, 500)
+    expect(formatTimelineTimestamp(local.getTime() / 1000)).toBe(fmtRoundedTimeline(local))
+  })
+
+  it('carries rounded seconds into the next minute', () => {
+    const local = new Date(2026, 4, 1, 13, 2, 59, 500)
+    expect(formatTimelineTimestamp(local.getTime() / 1000)).toBe(fmtRoundedTimeline(local))
   })
 
   it('returns an empty string for invalid timeline values', () => {
