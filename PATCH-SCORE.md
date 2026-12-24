@@ -1,7 +1,7 @@
 # Andy runtime patch score — v0.23.0 (`2bd378ed`)
 
 Scored against peeled tag **v0.23.0** on branch `candidate/rpi5-v0.23.0`. Ledger authority:
-`ANDY_RUNTIME_PATCHES.md` (frozen cutoff `a6a70598` / v1.0.8).
+`ANDY_RUNTIME_PATCHES.md` (frozen cutoff `064c0c9d` / v1.1.0).
 This score was written when fork `main` was `771fd573` and the cutoff was the v0.22.5 peel.
 
 The pull request conflict was a split history, not a bad port. This branch now merges fork `main`

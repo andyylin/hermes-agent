@@ -9,10 +9,35 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `a6a705983d77be85fa50121eb5f7768f4f6c321d`
-(`v1.0.8`). The annotated tag object is
-`23d9d59566e36e5ac6c611ec73328ed4af73762c`. Exact-SHA CI and review
+Frozen upstream cutoff: `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`
+(`v1.1.0`). The annotated tag object is
+`da0bc9ced4a3a70c3c2458c23bd4fa187012638a`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
+of that peeled commit onto pre-merge `main`
+`1a7eba5ac8575d2843a740fcfae2beb0bf9d0e9b`. `v1.0.8` is already an
+ancestor (#96 was a merge commit), so no `-s ours` step was needed. Merge
+this PR with a merge commit (not squash) so the next tag's merge base is
+`v1.1.0`.
+The previous cutoff was `a6a705983d77be85fa50121eb5f7768f4f6c321d` (`v1.0.8`).
+Scored against `v1.1.0` on 2026-12-24. Fourteen files conflicted. KEEP
+overlays stayed: `gateway/outbound/send.py` and
+`cron/scheduler_delivery_standalone.py` keep KEEP 2 email `subject`
+metadata on the standalone sender, together with v1.1.0 `notify` /
+`job_id` / Docker media pinning; `gateway/platforms/base.py` keeps KEEP 7
+`own_line_tag_spans` MEDIA cleanup and takes v1.1.0 `turn_run_generation`.
+`plugins/platforms/mattermost/adapter.py` did not conflict; KEEP 7
+`delete_message` and `reply_to` stay. PR #97 (`5c2c3ceace`) rpi5 frontend
+rebuild and dashboard runtime-SHA pin stayed; those files are fork-only.
+The fork `hermes_state` stand-in stays until v2.0.0. No KEEP item was
+upstreamed. No extra is removed. The tag adds the `_config_version` 61
+migration, which drops a saved `voice.gpt_live.model: gpt-live-1.1` so
+GPT-Live follows the credential default. `web/` and `apps/desktop/`
+changed, so the rpi5 deploy rebuilds `hermes_cli/web_dist` and
+`apps/desktop/dist-webapp`. `pyproject.toml` adds `quickjs-ng` and
+`uv.lock` moves, so cutover is the exceptional lane and syncs deps. The
+fork's declared version is `1.1.0`.
+
+v1.0.8 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
 `4d1db62729dd8b7ee22f59f9ef1ae2119433adaf`. `v1.0.7` is already an
 ancestor (#95 was a merge commit), so no `-s ours` step was needed. Merge
@@ -34,8 +59,8 @@ re-exports `ContextEngine`); neither breaks KEEP or local scripts/plugins.
 No extra is removed. The tag adds the `_config_version` 60 migration, which
 resets saved `lsp.enabled: true` / `lsp.install_strategy: auto` defaults;
 Default config has no `lsp` section. Dependencies bump (certifi, pydantic,
-slack-sdk, numpy and others), so the cutover syncs deps. The fork's declared
-version is `1.0.8`.
+slack-sdk, numpy and others), so the cutover syncs deps. That freeze set the
+fork version to 1.0.8.
 
 v1.0.7 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
@@ -61,7 +86,7 @@ local `~/.hermes/scripts`/`plugins`. The tag adds no `_config_version`
 migration (59 before and after). `pyproject.toml` changes only the declared
 version and a comment, `uv.lock` bumps `filelock` 4.2.6 to 4.3.2, and
 `pm/lock.json` moves Node 26.12.1 to 26.15.1; no dependency or extra is added
-or removed. The fork's declared version is `1.0.7`.
+or removed. That freeze set the fork version to 1.0.7.
 
 v1.0.6 merge notes (kept for history): two files conflicted then,
 `cron/scheduler_delivery.py` (KEEP 2 cron email subject metadata stays ahead of
