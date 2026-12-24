@@ -38,7 +38,7 @@ def _standalone_send(
     ``t.standalone_in_flight``: the dispatch shield keeps a timed-out send un-cancelled, so the
     payload may STILL be delivered and the caller must not queue it for redelivery (a replay
     would duplicate it)."""
-    from gateway.outbound.send import _send_to_platform
+    from gateway.outbound.send import _send_pinned_to_platform
     job = t.job
     shutdown_msg = f"delivery to {t.where} skipped — interpreter is shutting down"
 
@@ -51,14 +51,14 @@ def _standalone_send(
         # Email subject stays on this standalone path; the live lane already puts it in route metadata.
         kwargs = dict(
             thread_id=t.thread_id, media_files=media_files, notify=t.notify_delivery,
-            force_document=t.force_document,
+            force_document=t.force_document, job_id=job["id"],
         )
         if str(t.platform_name).lower() == "email":
             email_subject = _delivery._format_cron_email_subject(job)
             if email_subject:
                 kwargs["subject"] = email_subject
         return await asyncio.wait_for(
-            _send_to_platform(t.platform, t.pconfig, t.chat_id, content, **kwargs),
+            _send_pinned_to_platform(t.platform, t.pconfig, t.chat_id, content, **kwargs),
             timeout=send_timeout,
         )
 

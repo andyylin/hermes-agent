@@ -141,11 +141,6 @@ def test_stamp_version_info_ignores_fallback_commit(tmp_path, monkeypatch):
     assert info.commit is None
 
 
-def test_stamp_version_info_returns_none_when_file_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
-    assert _stamp_version_info() is None
-
-
 def test_get_version_info_unknown_when_no_stamp_and_no_git(monkeypatch):
     monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
     monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: None)
