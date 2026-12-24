@@ -59,8 +59,8 @@ re-exports `ContextEngine`); neither breaks KEEP or local scripts/plugins.
 No extra is removed. The tag adds the `_config_version` 60 migration, which
 resets saved `lsp.enabled: true` / `lsp.install_strategy: auto` defaults;
 Default config has no `lsp` section. Dependencies bump (certifi, pydantic,
-slack-sdk, numpy and others), so the cutover syncs deps. The fork's declared
-version is `1.0.8`.
+slack-sdk, numpy and others), so the cutover syncs deps. That freeze set the
+fork version to 1.0.8.
 
 v1.0.7 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
@@ -86,7 +86,7 @@ local `~/.hermes/scripts`/`plugins`. The tag adds no `_config_version`
 migration (59 before and after). `pyproject.toml` changes only the declared
 version and a comment, `uv.lock` bumps `filelock` 4.2.6 to 4.3.2, and
 `pm/lock.json` moves Node 26.12.1 to 26.15.1; no dependency or extra is added
-or removed. The fork's declared version is `1.0.7`.
+or removed. That freeze set the fork version to 1.0.7.
 
 v1.0.6 merge notes (kept for history): two files conflicted then,
 `cron/scheduler_delivery.py` (KEEP 2 cron email subject metadata stays ahead of
