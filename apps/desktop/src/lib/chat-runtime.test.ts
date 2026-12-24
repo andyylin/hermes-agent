@@ -183,6 +183,20 @@ describe('toRuntimeMessage timeline metadata', () => {
 
     expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
   })
+
+  it('copies message boundary times onto a sole text part for part-level clocks', () => {
+    const runtime = toRuntimeMessage({
+      id: 'assistant-reply',
+      parts: [{ text: 'done', type: 'text' }],
+      role: 'assistant',
+      timestamp: 1_700_000_000.25,
+      completedAt: 1_700_000_002.75
+    })
+
+    const part = runtime.content[0] as { completedAt?: number; timestamp?: number; type: string }
+
+    expect(part).toMatchObject({ type: 'text', timestamp: 1_700_000_000.25, completedAt: 1_700_000_002.75 })
+  })
 })
 
 describe('toRuntimeMessage text parts', () => {

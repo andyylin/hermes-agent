@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatMessageTimestamp, formatTimelineRange, formatTimelineTimestamp } from './timestamp'
+import {
+  formatMessageTimestamp,
+  formatTimelineRange,
+  formatTimelineTimestamp,
+  roundTimelineUnixSeconds
+} from './timestamp'
 
 const labels = {
   today: (time: string) => `Today at ${time}`,
@@ -35,19 +40,18 @@ describe('formatMessageTimestamp', () => {
   })
 })
 
-describe('precise timeline timestamps', () => {
-  it('includes seconds and milliseconds for an event', () => {
-    const local = new Date(2026, 4, 1, 13, 2, 3, 456)
-    const formatted = formatTimelineTimestamp(local.getTime() / 1000)
+describe('timeline timestamp rounding', () => {
+  const base = new Date(2026, 4, 1, 13, 2, 0, 0).getTime() / 1000
 
-    const expected = new Intl.DateTimeFormat(undefined, {
-      fractionalSecondDigits: 3,
-      hour: 'numeric',
-      minute: '2-digit',
-      second: '2-digit'
-    }).format(local)
+  it('keeps sub-half-second fractions on the same second', () => {
+    expect(roundTimelineUnixSeconds(base + 3.456)).toBe(base + 3)
+    expect(formatTimelineTimestamp(base + 3.456)).toBe(formatTimelineTimestamp(base + 3))
+  })
 
-    expect(formatted).toBe(expected)
+  it('rounds a half second up and carries into the next minute', () => {
+    expect(roundTimelineUnixSeconds(base + 3.5)).toBe(base + 4)
+    expect(roundTimelineUnixSeconds(base + 59.5)).toBe(base + 60)
+    expect(formatTimelineTimestamp(base + 59.5)).toBe(formatTimelineTimestamp(base + 60))
   })
 
   it('returns an empty string for invalid timeline values', () => {

@@ -569,6 +569,34 @@ function systemRuntimeMessage(
   } as ThreadMessage
 }
 
+/** Copy the message boundary onto a lone text part so part-level clocks can render it. */
+function inheritMessageTimelineOnSoleTextPart(
+  parts: ChatMessagePart[],
+  message: Pick<ChatMessage, 'completedAt' | 'timestamp'>
+): ChatMessagePart[] {
+  if (parts.length !== 1) {
+    return parts
+  }
+
+  const part = parts[0]
+
+  if (part.type !== 'text' || typeof part.timestamp === 'number') {
+    return parts
+  }
+
+  if (typeof message.timestamp !== 'number' || !Number.isFinite(message.timestamp) || message.timestamp <= 0) {
+    return parts
+  }
+
+  return [
+    {
+      ...part,
+      timestamp: message.timestamp,
+      ...(message.completedAt !== undefined ? { completedAt: message.completedAt } : {})
+    }
+  ]
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -576,7 +604,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   // assistant-ui's conversion calls string methods on every text and reasoning part, above every
   // per-message boundary: one non-string `text` took the whole workspace pane down. Rows are made
   // text where they enter the chat; this covers a row written into the store some other way.
-  const parts = withStringText(message.parts)
+  const parts =
+    role === 'assistant' ? inheritMessageTimelineOnSoleTextPart(withStringText(message.parts), message) : withStringText(message.parts)
 
   const createdAt = messageCreatedAt(message)
 

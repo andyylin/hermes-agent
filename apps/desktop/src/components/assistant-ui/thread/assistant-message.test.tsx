@@ -1003,6 +1003,58 @@ describe('expired OAuth grant recovery', () => {
 })
 
 describe('message timeline timestamps', () => {
+  it('renders a user message clock and a one-part assistant clock while display.timestamps is on', async () => {
+    $displayTimestamps.set(true)
+    const startedAt = createdAt.getTime() / 1000
+    const assistant = {
+      id: 'assistant-sole',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'only reply' }],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: {
+        unstable_state: null,
+        unstable_annotations: [],
+        unstable_data: [],
+        steps: [],
+        custom: { timelineTimestamp: startedAt }
+      }
+    } as unknown as ThreadMessage
+
+    const { container } = render(<Harness assistant={assistant} />)
+
+    await screen.findByText('only reply')
+
+    const stamps = container.querySelectorAll('[data-slot="timeline-timestamp"]')
+    expect(stamps.length).toBeGreaterThanOrEqual(2)
+    expect(formatTimelineTimestamp(startedAt)).not.toBe('')
+    expect(Array.from(stamps).some(node => node.textContent?.includes(formatTimelineTimestamp(startedAt)))).toBe(true)
+  })
+
+  it('hides transcript clocks while display.timestamps is off', async () => {
+    $displayTimestamps.set(false)
+    const startedAt = createdAt.getTime() / 1000
+    const assistant = {
+      id: 'assistant-sole-off',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'quiet reply' }],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: {
+        unstable_state: null,
+        unstable_annotations: [],
+        unstable_data: [],
+        steps: [],
+        custom: { timelineTimestamp: startedAt }
+      }
+    } as unknown as ThreadMessage
+
+    const { container } = render(<Harness assistant={assistant} />)
+
+    await screen.findByText('quiet reply')
+    expect(container.querySelector('[data-slot="timeline-timestamp"]')).toBeNull()
+  })
+
   it('always renders precise user and assistant lifecycle times', async () => {
     const { container } = render(<Harness />)
 

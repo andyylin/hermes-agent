@@ -1,23 +1,27 @@
 import { fmtClock, fmtDayTime } from '@/lib/time'
 
 const fmtTimelineClock = new Intl.DateTimeFormat(undefined, {
-  fractionalSecondDigits: 3,
   hour: 'numeric',
   minute: '2-digit',
   second: '2-digit'
 })
+
+/** Nearest whole second for visible transcript clocks (half a second rounds up). */
+export function roundTimelineUnixSeconds(seconds: number): number {
+  return Math.round(seconds)
+}
 
 const timelineDate = (seconds: number | undefined): Date | null => {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
     return null
   }
 
-  const date = new Date(seconds * 1000)
+  const date = new Date(roundTimelineUnixSeconds(seconds) * 1000)
 
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-/** Millisecond-precise local clock for transcript activity boundaries. */
+/** Local clock for transcript activity boundaries, rounded to the nearest second. */
 export function formatTimelineTimestamp(seconds: number | undefined): string {
   const date = timelineDate(seconds)
 

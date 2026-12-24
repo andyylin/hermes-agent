@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $displayTimestamps, setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 
-import { TimelineTimestamp } from './timeline-timestamp'
+import { solePartRendersTimelineStamp, TimelineTimestamp } from './timeline-timestamp'
 
 afterEach(cleanup)
 
@@ -24,6 +24,13 @@ describe('setDisplayTimestampsFromConfig', () => {
 
     setDisplayTimestampsFromConfig(undefined)
     expect($displayTimestamps.get()).toBe(false)
+  })
+})
+
+describe('solePartRendersTimelineStamp', () => {
+  it('requires a part timestamp before suppressing the message stamp', () => {
+    expect(solePartRendersTimelineStamp({ type: 'text', text: 'hi' }, true)).toBe(false)
+    expect(solePartRendersTimelineStamp({ type: 'text', text: 'hi', timestamp: 10 }, true)).toBe(true)
   })
 })
 

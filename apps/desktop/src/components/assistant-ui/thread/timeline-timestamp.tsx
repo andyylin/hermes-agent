@@ -4,12 +4,12 @@ import type { FC } from 'react'
 
 import { cn } from '@/lib/utils'
 import { $displayTimestamps } from '@/store/display-timestamps'
+import { $showReasoning } from '@/store/reasoning-disclosure'
 
-import { formatTimelineRange } from './timestamp'
+import { formatTimelineRange, roundTimelineUnixSeconds } from './timestamp'
 
 const preciseDateTime = new Intl.DateTimeFormat(undefined, {
   day: 'numeric',
-  fractionalSecondDigits: 3,
   hour: 'numeric',
   minute: '2-digit',
   month: 'short',
@@ -25,9 +25,32 @@ const unixDate = (value: unknown): Date | null => {
     return null
   }
 
-  const date = new Date(value * 1000)
+  const date = new Date(roundTimelineUnixSeconds(value) * 1000)
 
   return Number.isNaN(date.getTime()) ? null : date
+}
+
+const TOOL_PART_TYPES_WITHOUT_STAMP = new Set(['setup_beat'])
+
+/** Whether a sole message part paints its own `TimelineTimestamp` (not the message footer). */
+export const solePartRendersTimelineStamp = (
+  part: { completedAt?: unknown; text?: unknown; timestamp?: unknown; toolName?: string; type?: string },
+  showReasoning: boolean
+): boolean => {
+  if (!validUnixSeconds(part.timestamp)) {
+    return false
+  }
+
+  switch (part.type) {
+    case 'text':
+      return typeof part.text === 'string' && part.text.trim().length > 0
+    case 'reasoning':
+      return showReasoning && typeof part.text === 'string' && part.text.trim().length > 0
+    case 'tool-call':
+      return !TOOL_PART_TYPES_WITHOUT_STAMP.has(part.toolName ?? '')
+    default:
+      return false
+  }
 }
 
 export const TimelineTimestamp: FC<{
@@ -81,6 +104,8 @@ export const MessageTimelineTimestamp: FC<{
   className?: string
   suppressIfDuplicatePart?: boolean
 }> = ({ className, suppressIfDuplicatePart = false }) => {
+  const showReasoning = useStore($showReasoning)
+
   const timestamp = useAuiState(s => {
     const value = (s.message.metadata?.custom as { timelineTimestamp?: unknown } | undefined)?.timelineTimestamp
 
@@ -110,7 +135,16 @@ export const MessageTimelineTimestamp: FC<{
     )
   })
 
-  if (suppressIfDuplicatePart && duplicatePart) {
+  const solePart = useAuiState(s =>
+    s.message.parts.length === 1 ? (s.message.parts[0] as Parameters<typeof solePartRendersTimelineStamp>[0]) : null
+  )
+
+  if (
+    suppressIfDuplicatePart &&
+    duplicatePart &&
+    solePart &&
+    solePartRendersTimelineStamp(solePart, showReasoning)
+  ) {
     return null
   }
 
