@@ -54,8 +54,8 @@ migration, which drops a saved `voice.gpt_live.model: gpt-live-1.1` so
 GPT-Live follows the credential default. `web/` and `apps/desktop/`
 changed, so the rpi5 deploy rebuilds `hermes_cli/web_dist` and
 `apps/desktop/dist-webapp`. `pyproject.toml` adds `quickjs-ng` and
-`uv.lock` moves, so cutover is the exceptional lane and syncs deps. The
-fork's declared version is `1.1.0`.
+`uv.lock` moves, so cutover is the exceptional lane and syncs deps. That
+freeze set the fork version to 1.1.0.
 
 v1.0.8 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
