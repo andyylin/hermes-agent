@@ -9,10 +9,30 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`
-(`v1.1.0`). The annotated tag object is
-`da0bc9ced4a3a70c3c2458c23bd4fa187012638a`. Exact-SHA CI and review
+Frozen upstream cutoff: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`
+(`v1.1.1`). The annotated tag object is
+`434000ac3d9fd14eb6ee118aba841528da4fc382`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
+of that peeled commit onto pre-merge `main`
+`770e86f201c577e75e5556f3a6931a8a091fe822`. `v1.1.0` is already an
+ancestor (#98 was a merge commit), so no `-s ours` step was needed. Merge
+this PR with a merge commit (not squash) so the next tag's merge base is
+`v1.1.1`.
+The previous cutoff was `064c0c9df2d1df27a813b5978bcd11fd757dcb2d` (`v1.1.0`).
+Scored against `v1.1.1` on 2026-12-25. One file conflicted:
+`.github/workflows/skills-index.yml` keeps the fork free-runner guard and
+takes the v1.1.1 workflow body. KEEP overlays stayed. `tools/skill_manager_tool.py`
+takes v1.1.1 `_edit_skill(..., skill_dir=)` and keeps KEEP 8 `new_skill=True`
+Not-exclusion on create. PR #97 (`5c2c3ceace`) rpi5 frontend rebuild and
+dashboard runtime-SHA pin stayed; those files are fork-only. The fork
+`hermes_state` stand-in stays until v2.0.0. No KEEP item was upstreamed.
+No extra is removed. `_config_version` stays 61. `web/` and `apps/desktop/`
+changed, so the rpi5 deploy rebuilds `hermes_cli/web_dist` and
+`apps/desktop/dist-webapp`. `pyproject.toml` extras and `uv.lock` pins are
+unchanged; `pm/lock.json` bumps `cua-driver` 0.76.3 to 0.82.1, so cutover
+is the exceptional lane. The fork's declared version is `1.1.1`.
+
+v1.1.0 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
 `1a7eba5ac8575d2843a740fcfae2beb0bf9d0e9b`. `v1.0.8` is already an
 ancestor (#96 was a merge commit), so no `-s ours` step was needed. Merge
