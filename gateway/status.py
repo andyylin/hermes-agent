@@ -1125,11 +1125,10 @@ def _prepare_runtime_status_update(
                 or (drop_prefix is not None and not k.startswith(drop_prefix)) or k in keep_platforms
             }
         if enabled_default_platforms is not None:
-            current_record = {"pid": pid, "start_time": start_time}
             payload["platforms"] = {
                 k: v for k, v in payload["platforms"].items()
                 if not isinstance(k, str) or ":" in k
-                or _retain_startup_default_platform_entry(k, v, current_record, enabled_default_platforms)
+                or _retain_startup_default_platform_entry(k, v, {"pid": pid, "start_time": start_time}, enabled_default_platforms)
             }
         payload.update(kind=_GATEWAY_KIND, pid=pid, argv=_record_argv(), start_time=start_time)
         payload["updated_at"] = _utc_now_iso()
