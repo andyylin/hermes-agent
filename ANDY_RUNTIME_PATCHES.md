@@ -9,10 +9,35 @@ Score overlays as `KEEP` / `UPSTREAM-NOW` / `DROP` against the frozen tag
 below. Do not score against newer untagged `main` or `rc.` / `abandoned-rc.`
 tags. Do not replay `DROP` or `UPSTREAM-NOW` behavior on refresh.
 
-Frozen upstream cutoff: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`
-(`v1.1.1`). The annotated tag object is
-`434000ac3d9fd14eb6ee118aba841528da4fc382`. Exact-SHA CI and review
+Frozen upstream cutoff: `d8778557d325ba4ad5c7da02ec9717c7e7b72e66`
+(`v1.1.2`). The annotated tag object is
+`e143806669d1f8ae13c5d965afc4959afe017f7a`. Exact-SHA CI and review
 evidence must name the peeled commit. This refresh is a `--no-ff` merge
+of that peeled commit onto pre-merge `main`
+`471da72ede5756126607d8a5b723a154219c7234`. `v1.1.1` is already an
+ancestor (#101 was a merge commit), so no `-s ours` step was needed. Merge
+this PR with a merge commit (not squash) so the next tag's merge base is
+`v1.1.2`.
+The previous cutoff was `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`v1.1.1`).
+Scored against `v1.1.2` on 2026-12-28. Six files conflicted. KEEP overlays
+stayed: `agent/subagents/background.py` keeps KEEP 7 routing keys and takes
+v1.1.2 `private_to`; `terminal_backends/process_registry.py` keeps KEEP 7
+`watcher_chat_type` and takes v1.1.2 `private_to`. Fork
+`enabled_default_platforms` pruning stays in `gateway/status.py` with the
+v1.1.2 live pid/argv stamp. `cron/AGENTS.md` keeps the fork `executions.db`
+SQLITE_BUSY note and takes the v1.1.2 `pending_slot` drop rule.
+`plugins/AGENTS.md` takes the v1.1.2 shim wording and keeps the fork v2.0.0
+catalog-compat window. New Light release jobs take the fork free-runner
+guard. PR #97 (`5c2c3ceace`) rpi5 frontend rebuild and dashboard runtime-SHA
+pin stayed; those files are fork-only. The fork `hermes_state` stand-in
+stays until v2.0.0. No KEEP item was upstreamed. No extra is removed.
+`_config_version` stays 61. `web/` and `apps/desktop/` changed, so the rpi5
+deploy rebuilds `hermes_cli/web_dist` and `apps/desktop/dist-webapp`.
+`pyproject.toml` extras, `uv.lock` pins, and `pm/lock.json` are unchanged
+apart from the fork declared version, so cutover stays the exceptional lane
+because frontend assets changed. The fork's declared version is `1.1.2`.
+
+v1.1.1 merge notes (kept for history): This refresh is a `--no-ff` merge
 of that peeled commit onto pre-merge `main`
 `770e86f201c577e75e5556f3a6931a8a091fe822`. `v1.1.0` is already an
 ancestor (#98 was a merge commit), so no `-s ours` step was needed. Merge
